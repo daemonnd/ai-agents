@@ -496,6 +496,9 @@ async def triple(input: dict[str, Number], _) -> Number:
     await asyncio.sleep(3)
     return Number(value=input["add_ten"].value * 3)
 
+async def slow_triple(input: dict[str, Number], context) -> Number:
+    await asyncio.sleep(8)
+    return Number(value=input["add_ten"].value * 3)
 async def not_reachable(input: dict[str, Number], _) -> Number:
     return Number(value=0)
 #completion_barrier = asyncio.Barrier(2)
@@ -517,7 +520,99 @@ async def not_reachable(input: dict[str, Number], _) -> Number:
 
     #logger.debug("triple released from synchronization barrier")
     #return result
+def make_post_processing_test() -> tuple[Workflow, dict[str, BaseStep]]:
+    workflow = Workflow(
+        metadata=WorkflowMetadata(name="post-processing edge case")
+    )
 
+    add_ten_step = FunctionStep(
+        step_id="add_ten",
+        input_type=Number,
+        output_type=Number,
+        metadata=StepMetadata(name="add ten"),
+        func=add_ten,
+    )
+
+    subtract_five_step = FunctionStep(
+        step_id="subtract_five",
+        input_type={"add_ten": Number},
+        output_type=Number,
+        metadata=StepMetadata(name="subtract five"),
+        func=subtract_five,
+    )
+
+    double_step = FunctionStep(
+        step_id="double",
+        input_type={"add_ten": Number},
+        output_type=Number,
+        metadata=StepMetadata(name="double"),
+        func=double,
+    )
+
+    square_step = FunctionStep(
+        step_id="square",
+        input_type={"subtract_five": Number},
+        output_type=Number,
+        metadata=StepMetadata(name="square"),
+        func=square,
+    )
+
+    triple_step = FunctionStep(
+        step_id="triple",
+        input_type={"add_ten": Number},
+        output_type=Number,
+        metadata=StepMetadata(name="triple"),
+        func=slow_triple,
+    )
+
+    quadruple_step = FunctionStep(
+        step_id="quadruple",
+        input_type={
+            "double": Number,
+            "square": Number,
+            "triple": Number,
+        },
+        output_type=Number,
+        metadata=StepMetadata(name="quadruple"),
+        func=quadruple,
+    )
+
+    workflow.add_first_step(add_ten_step)
+    workflow.add_step(subtract_five_step)
+    workflow.add_step(double_step)
+    workflow.add_step(square_step)
+    workflow.add_step(triple_step)
+    workflow.add_step(quadruple_step)
+
+    workflow.add_edge(
+        Edge(
+            from_step="add_ten",
+            to_step="subtract_five",
+            condition=EdgeCondition(
+                type="output_based",
+                field="value",
+                operator=">",
+                value=20,
+            ),
+        )
+    )
+    workflow.add_edge(Edge(from_step="add_ten", to_step="double"))
+    workflow.add_edge(Edge(from_step="add_ten", to_step="triple"))
+    workflow.add_edge(Edge(from_step="subtract_five", to_step="square"))
+    workflow.add_edge(Edge(from_step="double", to_step="quadruple"))
+    workflow.add_edge(Edge(from_step="square", to_step="quadruple"))
+    workflow.add_edge(Edge(from_step="triple", to_step="quadruple"))
+
+    steps = {
+        "add_ten": add_ten_step,
+        "subtract_five": subtract_five_step,
+        "double": double_step,
+        "square": square_step,
+        "triple": triple_step,
+        "quadruple": quadruple_step,
+    }
+
+    return workflow, steps
 def use_deadlock(workflow: Workflow) -> None:
     workflow.add_step(
         FunctionStep(
@@ -636,9 +731,9 @@ def use_three_branches(workflow: Workflow) -> None:
     workflow.add_edge(Edge(from_step="double", to_step="quadruple"))
     workflow.add_edge(Edge(from_step="triple", to_step="quadruple"))
 async def main():
-    workflow = Workflow(
-        metadata=WorkflowMetadata(name="fan-out and fan-in dependency test")
-    )
+#    workflow = Workflow(
+#        metadata=WorkflowMetadata(name="fan-out and fan-in dependency test")
+#    )
 
     add_ten_step = FunctionStep(
         step_id="add_ten",
@@ -674,7 +769,7 @@ async def main():
 
     quadruple_step = FunctionStep(
         step_id="quadruple",
-        input_type={"double": Number,"square": Number, "triple": Number},
+        input_type={"slow_triple": Number},
         output_type=Number,
         metadata=StepMetadata(name="Quadruple"),
         func=quadruple,
@@ -688,23 +783,31 @@ async def main():
         func=triple,
     )
 
-    workflow.add_first_step(add_ten_step)
-    workflow.add_step(subtract_five_step)
-    workflow.add_step(double_step)
-    workflow.add_step(square_step)
-    workflow.add_step(quadruple_step)
-    workflow.add_step(triple_step)
+#    workflow.add_first_step(add_ten_step)
+#    workflow.add_step(subtract_five_step)
+    #workflow.add_step(double_step)
+    #workflow.add_step(square_step)
+#    workflow.add_step(quadruple_step)
+    #workflow.add_step(triple_step)
 
 
     
-    
-
-    use_three_branches(workflow)
-    use_deadlock(workflow)
+    workflow, steps = make_post_processing_test()
 
     runner = WorkflowRunner(workflow)
 
-    return await runner.run(first_input_data=Number(value=20))
+    result = await runner.run(
+        first_input_data=Number(value=10)
+    )
+
+    print(result)
+
+    for step_id, step in steps.items():
+        print(step_id, step.get_status())   
+
+
+    runner = WorkflowRunner(workflow)
+
 
 
     
