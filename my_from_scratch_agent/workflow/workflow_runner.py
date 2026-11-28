@@ -340,6 +340,11 @@ class WorkflowRunner:
             self._post_process_step(step)
             return step
 
+    def _get_direct_step_descendants(self, step_id: str) -> list[str]:
+        """
+        Method that returns all structural next steps of the step id
+        """
+        return [edge.to_step for edge in self.workflow.edges if edge.from_step == step_id]
     def _post_process_step(self, step: BaseStep) -> None:
         """
         Method for setting the status to descendant steps if the provided step was ether skipped or failed
@@ -347,31 +352,34 @@ class WorkflowRunner:
         It automatically applies it to all descendant steps that can't be executed anymore because their linear ancestors or direct dependencies
         have the status FAILED or CONDITION_NOT_MET.
         """
-        if step.get_status() in StepStatus.get_non_processing_descendant_outcomes():
-            step_dependencies: list[BaseStep] = self.workflow._get_step_dependencies(
-                step.step_id
-            )
-            if all(
-                dependency.get_status()
-                in StepStatus.get_resolved_outcomes()  # the direct dependencies are all resolved
-                for dependency in step_dependencies  # so linear ancestors of the step can't execute anymore
-            ):  # all the direct dependencies have resolved status -> propagate FAILED or CONDITION_NOT_MET to the descendant steps
-                target_status: StepStatus | None = (
-                    StepStatus.get_propagation_mapping().get(step.get_status())
-                )
-                for descendant in self.workflow._get_linear_descendants(step.step_id):
-                    descendant_step_dependencies: list[BaseStep] = self.workflow._get_step_dependencies(descendant)
-                    if len(descendant_step_dependencies) == 1:
-                        if target_status:
-                            self.workflow.steps.get(descendant).set_status(target_status) # the first step can't be a descendant so it works
-                    elif len(descendant_step_dependencies) > 1:
-                        required_dependencies: int = 0
-                        for dependency in descendant_step_dependencies:
-                            if dependency.get_status() not in StepStatus.get_resolved_outcomes():
-                                required_dependencies += 1
-                        if required_dependencies == 0:
-                            if target_status:
-                                self.workflow.steps.get(descendant).set_status(target_status)
+        resolved_outcomes: list[StepStatus] = StepStatus.get_resolved_outcomes()
+
+        if step.get_status() not in resolved_outcomes:
+            return
+
+        #non_processing_descendant_outcomes: list[StepStatus] = StepStatus.get_non_processing_descendant_outcomes()
+        propagation_mapping: dict[StepStatus, StepStatus] = StepStatus.get_propagation_mapping()
+
+
+        for descendant in self._get_direct_step_descendants(step.step_id):
+            if descendant == step.step_id:
+                continue
+            descendant_step: BaseStep = self.workflow.steps[descendant]
+            if descendant_step.get_status() == StepStatus.PENDING:
+                if not any(
+                    chain.from_iterable(
+                        self.workflow._get_required_dependencies(
+                            self.workflow._get_step_dependencies(descendant)
+                        ).values()
+                    )
+                ):
+                    target_status = propagation_mapping.get(step.get_status())
+                    if target_status:
+                        descendant_step.set_status(target_status)
+                    if descendant_step.get_status() == StepStatus.PENDING:
+                        continue
+
+                    self._post_process_step(descendant_step)
 
 
 
