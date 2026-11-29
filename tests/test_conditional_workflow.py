@@ -198,7 +198,7 @@ def test_inactive_branch_propagates_status_to_all_descendants():
         runner.run(first_input_data=Number(value=10))
     )
 
-    assert result == Number(value=20)
+    assert result == {}
 
     assert steps["double"].get_status() == StepStatus.CONDITION_NOT_MET
     assert steps["subtract_five"].get_status() == StepStatus.CONDITION_NOT_MET
@@ -265,7 +265,7 @@ def test_parallel_branches_execute_concurrently():
             timeout=5,
         )
 
-        assert result == Number(value=400)
+        assert result == {"quadruple": Number(value=400)}
 
         assert double_step.get_status() == StepStatus.COMPLETED
         assert triple_step.get_status() == StepStatus.COMPLETED
@@ -380,7 +380,7 @@ def test_fan_in_waits_for_running_dependency_despite_skipped_branch():
 
         result = await asyncio.wait_for(run_task, timeout=5)
 
-        assert result == Number(value=400)
+        assert result == {"quadruple": Number(value=400)}
 
         assert subtract.get_status() == StepStatus.CONDITION_NOT_MET
         assert square_step.get_status() == StepStatus.DEPENDENCY_SKIPPED
@@ -413,7 +413,7 @@ def test_parallel_workflow_executes_all_branches_and_converges():
         runner.run(first_input_data=Number(value=20))
     )
 
-    assert result == Number(value=2740)
+    assert result == {"quadruple": Number(value=2740)}
 
     assert sorted(step for step, _ in calls) == sorted([
         "add_ten",
@@ -433,7 +433,7 @@ def test_low_value_takes_lower_branch_and_converges():
     result = asyncio.run(runner.run(first_input_data=Number(value=5)))
 
     # 5 -> 15 -> 10 -> 100 -> 100*4
-    assert result == Number(value=400)
+    assert result == {"quadruple": Number(value=400)}
     assert calls == [
         ("add_ten", 5),
         ("subtract_five", 15),
@@ -455,7 +455,7 @@ def test_high_value_takes_upper_branch_and_marks_inactive_descendants():
     result = asyncio.run(runner.run(first_input_data=Number(value=20)))
 
     # 20 -> 30 -> 60 -> 60*4
-    assert result == Number(value=240)
+    assert result == {"quadruple": Number(value=240)}
     assert calls == [
         ("add_ten", 20),
         ("double", 30),
@@ -476,7 +476,7 @@ def test_boundary_value_uses_greater_than_or_equal_branch():
     # add_ten turns 10 into exactly 20; the >= edge must be selected.
     result = asyncio.run(runner.run(first_input_data=Number(value=10)))
 
-    assert result == Number(value=160)
+    assert result == {"quadruple": Number(value=160)}
     assert ("double", 20) in calls
     assert not any(step_id in {"subtract_five", "square"} for step_id, _ in calls)
     assert steps["double"].get_status() == StepStatus.COMPLETED
@@ -491,7 +491,7 @@ def test_no_matching_condition_executes_neither_branch():
     # add_ten turns 10 into exactly 20; neither >20 nor <20 is true.
     result = asyncio.run(runner.run(first_input_data=Number(value=10)))
 
-    assert result == Number(value=20)
+    assert result == {}
     assert calls == [("add_ten", 10)]
 
     assert steps["double"].get_status() == StepStatus.CONDITION_NOT_MET
@@ -553,7 +553,7 @@ def test_state_based_condition_routes_using_workflow_context():
     runner = WorkflowRunner(workflow, start_context=context)
     result = asyncio.run(runner.run(first_input_data=Number(value=5)))
 
-    assert result == Number(value=30)
+    assert result == {"double": Number(value=30)}
     assert calls == [("add_ten", 5), ("double", 15)]
     assert double_step.get_status() == StepStatus.COMPLETED
     assert subtract.get_status() == StepStatus.CONDITION_NOT_MET

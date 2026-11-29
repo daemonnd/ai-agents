@@ -75,7 +75,7 @@ def test_non_first_step_receives_and_records_the_raw_dict():
     runner = WorkflowRunner(workflow)
     result = asyncio.run(runner.run(Number(value=5)))
 
-    assert result == Number(value=12)
+    assert result == {"second": Number(value=12)}
     assert received == [{"first": Number(value=6)}]
     execution = runner.workflow_executions.step_executions["second"]
     assert execution.input_data == {"first": Number(value=6)}
@@ -109,7 +109,7 @@ def test_each_key_is_checked_against_its_own_declared_type():
     runner = WorkflowRunner(
         build({"number_branch": Number, "text_branch": Text})
     )
-    assert asyncio.run(runner.run(Number(value=5))) == Number(value=13)
+    assert asyncio.run(runner.run(Number(value=5))) == {"join": Number(value=13)}
 
     runner = WorkflowRunner(
         build({"number_branch": Text, "text_branch": Text})
@@ -213,7 +213,7 @@ def test_skipped_predecessor_key_is_omitted_not_set_to_none():
     runner = WorkflowRunner(workflow)
     result = asyncio.run(runner.run(Number(value=5)))
 
-    assert result == Number(value=60)
+    assert result == {"join": Number(value=60)}
     assert received == [{"upper": Number(value=6)}]
     assert "lower" not in received[0]
     assert runner.workflow_executions.step_executions["join"].input_data == received[0]

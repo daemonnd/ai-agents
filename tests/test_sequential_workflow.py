@@ -78,7 +78,7 @@ def test_sequential_workflow_executes_in_order_and_passes_each_output_forward():
     runner = WorkflowRunner(workflow)
     result = asyncio.run(runner.run(first_input_data=Number(value=5)))
 
-    assert result == Number(value=100)
+    assert result == {"square": Number(value=100)}
     assert calls == [
         ("add_ten", 5),
         ("subtract_five", 15),

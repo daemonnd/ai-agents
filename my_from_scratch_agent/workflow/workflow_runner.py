@@ -419,9 +419,15 @@ class WorkflowRunner:
                     prev_steps=last_steps, context=self.context
                 )
                 last_steps.clear()
-                for step in next_steps:
-                    if step.get_status() == StepStatus.RUNNING:
-                        logger.debug(f"Not executing '{step.step_id}' because it is already running.")
+                # A step can be returned more than once (e.g. both as a target
+                # of its own edge and as a dependency of another target).
+                # Schedule each step only once and never re-run a resolved step.
+                for step in dict.fromkeys(next_steps):
+                    if (
+                        step.get_status() == StepStatus.RUNNING
+                        or step.get_status() in StepStatus.get_resolved_outcomes()
+                    ):
+                        logger.debug(f"Not executing '{step.step_id}' because it is already '{step.get_status().value}'.")
                         continue
                     running_tasks.add(asyncio.create_task(self._execute_one_step(step=step, context=self.context)))
                 if running_tasks:
@@ -441,7 +447,15 @@ class WorkflowRunner:
                     
                     result = {}
                     for last_step_id in self.workflow._get_last_steps():
-                        result[last_step_id] = (self.workflow_executions.step_executions[last_step_id].result)
+                        step_execution = self.workflow_executions.step_executions.get(
+                            last_step_id
+                        )
+                        # Skipped steps have no execution record. Terminal steps
+                        # that produce no value (e.g. a script step returning
+                        # None) should not get an entry in the result either.
+                        if step_execution is None or step_execution.result is None:
+                            continue
+                        result[last_step_id] = step_execution.result
                     return result
                 if not running_tasks and any(step.get_status() == StepStatus.PENDING for step in self.workflow.steps.values()) and not next_steps:
                     for step in self.workflow.steps:
