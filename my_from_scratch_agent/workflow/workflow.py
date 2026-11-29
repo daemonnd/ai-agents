@@ -77,6 +77,17 @@ class Workflow:
                         f"input type for step '{upstream_step_id}'; expected a type"
                     )
 
+
+    def _get_last_steps(self) -> list[str]:
+        last_steps: list[str] = []
+        not_last_steps: list[str] = []
+        for step in self.steps:
+            for edge in self.edges:
+                if edge.from_step == step:
+                    not_last_steps.append(step)
+            if step not in not_last_steps:
+                last_steps.append(step)
+        return last_steps
     def _get_furthest_linear_descendant(self, step_id: str) -> str:
         linear_children: list[str] = []
         for edge in self.edges:
