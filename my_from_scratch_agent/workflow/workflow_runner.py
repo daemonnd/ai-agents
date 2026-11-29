@@ -108,28 +108,77 @@ class WorkflowRunner:
 
 
     def _get_next_steps(
-        self, prev_step_id: str, context: WorkflowContext
+        self, prev_steps: list[BaseStep], context: WorkflowContext
     ) -> list[BaseStep]:
         """Method that derives the next steps from the current step and the edges."""
 
         next_steps: list[BaseStep] = []
 
-        for edge in self.workflow.edges:
-            if edge.from_step == prev_step_id:
-                logger.debug(f"Found {prev_step_id} to {edge.to_step}")
+        for prev in prev_steps:
+            for edge in self.workflow.edges:
+                if edge.from_step == prev.step_id:
+                    logger.debug(f"Found '{prev.step_id}' to '{edge.to_step}'")
 
-                target_step = self.workflow.steps[edge.to_step]
+                    target_step = self.workflow.steps[edge.to_step]
 
-                # Don't process steps that have already been resolved.
-                if target_step.get_status() in StepStatus.get_resolved_outcomes():
-                    logger.debug(f"Skipping step '{target_step.step_id}' because it is already resolved and has the status '{target_step.get_status().value}'.")
-                    continue
+                    # Don't process steps that have already been resolved.
+                    if target_step.get_status() in StepStatus.get_resolved_outcomes():
+                        logger.debug(f"Skipping step '{target_step.step_id}' because it is already resolved and has the status '{target_step.get_status().value}'.")
+                        continue
 
-                dependencies = self.workflow._get_step_dependencies(
-                    edge.to_step
-                )
+                    dependencies = self.workflow._get_step_dependencies(
+                        edge.to_step
+                    )
 
-                while True:
+                    while True:
+                        required_dependencies = self.workflow._get_required_dependencies(
+                            dependencies=dependencies
+                        )
+
+                        unresolved = set(
+                            chain.from_iterable(required_dependencies.values())
+                        )
+
+                        if not unresolved:
+                            break
+
+                        resolved_inactive_dependency = False
+
+                        for dependency in unresolved:
+
+                            # Only evaluate the condition if all direct dependencies
+                            # of this dependency have already been resolved.
+                            dependency_dependencies = (
+                                self.workflow._get_step_dependencies(
+                                    dependency.step_id
+                                )
+                            )
+
+                            if all(
+                                dep.get_status() in StepStatus.get_resolved_outcomes()
+                                for dep in dependency_dependencies
+                            ):
+                                if not self._get_step_activation(
+                                    step=dependency, context=context
+                                ):
+                                    logger.debug(
+                                        f"Dependency '{dependency.step_id}' is is inactive, skipping",)
+                                    dependency.set_status(
+                                        StepStatus.CONDITION_NOT_MET
+                                    )
+                                    self._post_process_step(dependency)
+                                    resolved_inactive_dependency = True
+
+                        # Recalculate the required dependencies because some
+                        # dependencies may have received a resolved status.
+                        if resolved_inactive_dependency:
+                            continue
+
+                        next_steps.extend(unresolved)
+                        break
+
+                    # If all dependencies have been resolved, check whether the target
+                    # itself should be executed.
                     required_dependencies = self.workflow._get_required_dependencies(
                         dependencies=dependencies
                     )
@@ -139,64 +188,16 @@ class WorkflowRunner:
                     )
 
                     if not unresolved:
-                        break
-
-                    resolved_inactive_dependency = False
-
-                    for dependency in unresolved:
-
-                        # Only evaluate the condition if all direct dependencies
-                        # of this dependency have already been resolved.
-                        dependency_dependencies = (
-                            self.workflow._get_step_dependencies(
-                                dependency.step_id
-                            )
-                        )
-
-                        if all(
-                            dep.get_status() in StepStatus.get_resolved_outcomes()
-                            for dep in dependency_dependencies
-                        ):
-                            if not self._get_step_activation(
-                                step=dependency, context=context
-                            ):
-                                logger.debug(
-                                    f"Dependency '{dependency.step_id}' is is inactive, skipping",)
-                                dependency.set_status(
-                                    StepStatus.CONDITION_NOT_MET
-                                )
-                                self._post_process_step(dependency)
-                                resolved_inactive_dependency = True
-
-                    # Recalculate the required dependencies because some
-                    # dependencies may have received a resolved status.
-                    if resolved_inactive_dependency:
-                        continue
-
-                    next_steps.extend(unresolved)
-                    break
-
-                # If all dependencies have been resolved, check whether the target
-                # itself should be executed.
-                required_dependencies = self.workflow._get_required_dependencies(
-                    dependencies=dependencies
-                )
-
-                unresolved = set(
-                    chain.from_iterable(required_dependencies.values())
-                )
-
-                if not unresolved:
-                    if self._get_step_activation(
-                        step=target_step, context=context
-                    ): # what happens here
-                        next_steps.append(target_step)
+                        if self._get_step_activation(
+                            step=target_step, context=context
+                        ): # what happens here
+                            next_steps.append(target_step)
+                        else:
+                            target_step.set_status(StepStatus.CONDITION_NOT_MET)
+                            self._post_process_step(target_step)
                     else:
-                        target_step.set_status(StepStatus.CONDITION_NOT_MET)
-                        self._post_process_step(target_step)
-                else:
-                    logger.debug(f"The step '{target_step.step_id}' that was intended to run will "
-                        f"not run now because it still has unresolved dependencies: '{unresolved}'")
+                        logger.debug(f"The step '{target_step.step_id}' that was intended to run will "
+                            f"not run now because it still has unresolved dependencies: '{unresolved}'")
 
         if not next_steps:
             return []
@@ -407,7 +408,7 @@ class WorkflowRunner:
                 context=self.context,
             )
 
-            last_step = self.workflow.first_step
+            last_steps: list[BaseStep] = [self.workflow.first_step]
             next_steps: list[
                 BaseStep
             ] = []  # for the case that there are no other steps but the first one
@@ -415,11 +416,18 @@ class WorkflowRunner:
             running_tasks: set[asyncio.Task] = set()
             while True:
                 next_steps: list[BaseStep] = self._get_next_steps(
-                    prev_step_id=last_step.step_id, context=self.context
+                    prev_steps=last_steps, context=self.context
                 )
-                for step in next_steps:
-                    if step.get_status() == StepStatus.RUNNING:
-                        logger.debug(f"Not executing '{step.step_id}' because it is already running.")
+                last_steps.clear()
+                # A step can be returned more than once (e.g. both as a target
+                # of its own edge and as a dependency of another target).
+                # Schedule each step only once and never re-run a resolved step.
+                for step in dict.fromkeys(next_steps):
+                    if (
+                        step.get_status() == StepStatus.RUNNING
+                        or step.get_status() in StepStatus.get_resolved_outcomes()
+                    ):
+                        logger.debug(f"Not executing '{step.step_id}' because it is already '{step.get_status().value}'.")
                         continue
                     running_tasks.add(asyncio.create_task(self._execute_one_step(step=step, context=self.context)))
                 if running_tasks:
@@ -427,7 +435,7 @@ class WorkflowRunner:
                     for task in list(running_tasks):
                         if task in done:
                             running_tasks.remove(task)
-                            last_step = task.result()
+                            last_steps.append(task.result())
                             continue # so it does not get to the next if conditions
                 if not any(step.get_status() not in StepStatus.get_resolved_outcomes() for step in self.workflow.steps.values()):
                     logger.info("there is no next step id to execute, exiting run")
@@ -436,7 +444,19 @@ class WorkflowRunner:
                     logger.debug(f"Workflow execution of workflow '{self.workflow.metadata.name}': {self.workflow_executions}")
                     for step in self.workflow.steps:
                         logger.debug(self.workflow.steps[step])
-                    return self.workflow_executions.step_executions[last_step.step_id].result
+                    
+                    result = {}
+                    for last_step_id in self.workflow._get_last_steps():
+                        step_execution = self.workflow_executions.step_executions.get(
+                            last_step_id
+                        )
+                        # Skipped steps have no execution record. Terminal steps
+                        # that produce no value (e.g. a script step returning
+                        # None) should not get an entry in the result either.
+                        if step_execution is None or step_execution.result is None:
+                            continue
+                        result[last_step_id] = step_execution.result
+                    return result
                 if not running_tasks and any(step.get_status() == StepStatus.PENDING for step in self.workflow.steps.values()) and not next_steps:
                     for step in self.workflow.steps:
                         logger.debug(self.workflow.steps[step])
@@ -471,17 +491,17 @@ async def add_ten(x: Number, context: WorkflowContext) -> Number:
 
 
 async def double(input: dict, _) -> Number:
-    await asyncio.sleep(3)
+    #await asyncio.sleep(3)
     return Number(value=input["add_ten"].value * 2)
 
 
 async def subtract_five(input: dict, _) -> Number:
-    await asyncio.sleep(8)
+    #await asyncio.sleep(8)
     return Number(value=input["add_ten"].value - 5)
 
 
 async def square(input: dict, _) -> Number:
-    await asyncio.sleep(2)
+    #await asyncio.sleep(2)
     return Number(value=input["subtract_five"].value ** 2)
 
 
@@ -493,11 +513,11 @@ async def quadruple(input: dict[str, Number], _) -> Number:
 
 
 async def triple(input: dict[str, Number], _) -> Number:
-    await asyncio.sleep(3)
+    #await asyncio.sleep(3)
     return Number(value=input["add_ten"].value * 3)
 
 async def slow_triple(input: dict[str, Number], context) -> Number:
-    await asyncio.sleep(8)
+    #await asyncio.sleep(8)
     return Number(value=input["add_ten"].value * 3)
 async def not_reachable(input: dict[str, Number], _) -> Number:
     return Number(value=0)
@@ -730,10 +750,135 @@ def use_three_branches(workflow: Workflow) -> None:
     workflow.add_edge(Edge(from_step="square", to_step="quadruple"))
     workflow.add_edge(Edge(from_step="double", to_step="quadruple"))
     workflow.add_edge(Edge(from_step="triple", to_step="quadruple"))
+barrier = asyncio.Barrier(2)
+
+
+async def final_step_a(input: dict, _) -> Number:
+    await barrier.wait()
+    return Number(value=input["quadruple"].value + 10)
+
+
+async def final_step_b(input: dict, _) -> Number:
+    await barrier.wait()
+    return Number(value=input["quadruple"].value + 20)
+
+
+def use_two_final_steps(workflow: Workflow) -> None:
+    # First step
+    workflow.add_first_step(
+        FunctionStep(
+            step_id="add_ten",
+            input_type=Number,
+            output_type=Number,
+            metadata=StepMetadata(name="Add ten"),
+            func=add_ten,
+        )
+    )
+
+    # Intermediate steps
+    workflow.add_step(
+        FunctionStep(
+            step_id="subtract_five",
+            input_type={"add_ten": Number},
+            output_type=Number,
+            metadata=StepMetadata(name="Subtract five"),
+            func=subtract_five,
+        )
+    )
+
+    workflow.add_step(
+        FunctionStep(
+            step_id="double",
+            input_type={"add_ten": Number},
+            output_type=Number,
+            metadata=StepMetadata(name="Double"),
+            func=double,
+        )
+    )
+
+    workflow.add_step(
+        FunctionStep(
+            step_id="triple",
+            input_type={"add_ten": Number},
+            output_type=Number,
+            metadata=StepMetadata(name="Triple"),
+            func=triple,
+        )
+    )
+
+    workflow.add_step(
+        FunctionStep(
+            step_id="square",
+            input_type={"subtract_five": Number},
+            output_type=Number,
+            metadata=StepMetadata(name="Square"),
+            func=square,
+        )
+    )
+
+    workflow.add_step(
+        FunctionStep(
+            step_id="quadruple",
+            input_type={
+                "double": Number,
+                "square": Number,
+                "triple": Number
+            },
+            output_type=Number,
+            metadata=StepMetadata(name="Quadruple"),
+            func=quadruple,
+        )
+    )
+
+    # Two independent final steps
+    workflow.add_step(
+        FunctionStep(
+            step_id="final_step_a",
+            input_type={"quadruple": Number},
+            output_type=Number,
+            metadata=StepMetadata(name="Final step A"),
+            func=final_step_a,
+        )
+    )
+
+    workflow.add_step(
+        FunctionStep(
+            step_id="final_step_b",
+            input_type={"quadruple": Number},
+            output_type=Number,
+            metadata=StepMetadata(name="Final step B"),
+            func=final_step_b,
+        )
+    )
+
+    # Edges
+    workflow.add_edge(Edge(from_step="add_ten", to_step="subtract_five"))
+    workflow.add_edge(Edge(from_step="add_ten", to_step="double"))
+    workflow.add_edge(Edge(from_step="add_ten", to_step="triple"))
+
+    workflow.add_edge(Edge(from_step="subtract_five", to_step="square"))
+
+    workflow.add_edge(Edge(from_step="square", to_step="quadruple"))
+    workflow.add_edge(Edge(from_step="double", to_step="quadruple"))
+    workflow.add_edge(Edge(from_step="triple", to_step="quadruple"))
+
+    workflow.add_edge(Edge(from_step="quadruple", to_step="final_step_a"))
+    workflow.add_edge(Edge(from_step="quadruple", to_step="final_step_b"))
+
+
+def use_adversarial_branches(workflow: Workflow) -> None:
+    workflow.add_edge(Edge(from_step="add_ten", to_step="subtract_five"))
+    workflow.add_edge(Edge(from_step="add_ten", to_step="double"))
+    workflow.add_edge(Edge(from_step="add_ten", to_step="triple"))
+
+    workflow.add_edge(Edge(from_step="subtract_five", to_step="square"))
+
+    workflow.add_edge(Edge(from_step="double", to_step="quadruple"))
+    workflow.add_edge(Edge(from_step="triple", to_step="quadruple"))
 async def main():
-#    workflow = Workflow(
-#        metadata=WorkflowMetadata(name="fan-out and fan-in dependency test")
-#    )
+    workflow = Workflow(
+        metadata=WorkflowMetadata(name="fan-out and fan-in dependency test")
+    )
 
     add_ten_step = FunctionStep(
         step_id="add_ten",
@@ -769,7 +914,10 @@ async def main():
 
     quadruple_step = FunctionStep(
         step_id="quadruple",
-        input_type={"slow_triple": Number},
+        input_type={
+            "double": Number,
+            "triple": Number,
+        },
         output_type=Number,
         metadata=StepMetadata(name="Quadruple"),
         func=quadruple,
@@ -783,30 +931,19 @@ async def main():
         func=triple,
     )
 
-#    workflow.add_first_step(add_ten_step)
-#    workflow.add_step(subtract_five_step)
-    #workflow.add_step(double_step)
-    #workflow.add_step(square_step)
-#    workflow.add_step(quadruple_step)
-    #workflow.add_step(triple_step)
+    workflow.add_first_step(add_ten_step)
+    workflow.add_step(subtract_five_step)
+    workflow.add_step(double_step)
+    workflow.add_step(square_step)
+    workflow.add_step(quadruple_step)
+    workflow.add_step(triple_step)
 
 
-    
-    workflow, steps = make_post_processing_test()
 
-    runner = WorkflowRunner(workflow)
-
-    result = await runner.run(
-        first_input_data=Number(value=10)
-    )
-
-    print(result)
-
-    for step_id, step in steps.items():
-        print(step_id, step.get_status())   
-
+    use_adversarial_branches(workflow)
 
     runner = WorkflowRunner(workflow)
+    return await runner.run(first_input_data=Number(value=10))
 
 
 
