@@ -1,8 +1,7 @@
 import asyncio
-from itertools import chain
 import logging
 from datetime import datetime
-from re import I
+from itertools import chain
 from typing import Any
 
 from pydantic import BaseModel
@@ -10,6 +9,12 @@ from pydantic import BaseModel
 from my_from_scratch_agent import log_config  # noqa: F401
 from my_from_scratch_agent.workflow.context import WorkflowContext
 from my_from_scratch_agent.workflow.edge import Edge, EdgeCondition
+from my_from_scratch_agent.workflow.exceptions import (
+    NoInputError,
+    WorkflowDeadlock,
+    WorkflowExecutionError,
+    WorkflowStructureError,
+)
 from my_from_scratch_agent.workflow.steps import (
     BaseStep,
     FunctionStep,
@@ -25,13 +30,6 @@ from my_from_scratch_agent.workflow.workflow_execution import (
 
 logger = logging.getLogger(__name__)
 
-class NoInputError(Exception):
-    def __init__(self, *args: object) -> None:
-        super().__init__(*args)
-
-class WorkflowDeadlock(Exception):
-    def __init__(self, *args: object) -> None:
-        super().__init__(*args)
 class WorkflowRunner:
     def __init__(
         self, workflow: Workflow, start_context: WorkflowContext | None = None
@@ -101,10 +99,7 @@ class WorkflowRunner:
                 else: # if it fails, it is not type = always and a condition failed so it does not get executed
                     return False
 
-        if always_true_condition_encountered:
-            return True
-
-        return False
+        return bool(always_true_condition_encountered)
 
 
     def _get_next_steps(
@@ -208,8 +203,8 @@ class WorkflowRunner:
             for requirement, nested_deps in nested_dependencies.items():
                 for nested_dep in nested_deps:
                     if nested_dep.step_id == requirement:
-                        if nested_dep in nested_dependencies[requirement]:
-                            nested_dependencies[requirement].remove(nested_dep)
+                        if nested_dep in nested_deps:
+                            nested_deps.remove(nested_dep)
                         if nested_dep in nested_deps:
                             nested_deps.remove(nested_dep)
                 if nested_deps:
@@ -218,20 +213,13 @@ class WorkflowRunner:
             if not any(nested_dependencies.values()):
                 return next_steps
         if not all(step.get_status() in StepStatus.get_resolved_outcomes() for step in self.workflow.steps.values()):
-            raise ValueError(f"It seems that the workflow has a structural issue. There are steps that are not completed even though no next steps exist.")
-        logger.debug(f"Left while loop")
+            raise WorkflowStructureError("It seems that the workflow has a structural issue. There are steps that are not completed even though no next steps exist.")
+        logger.debug("Left while loop")
         return next_steps
-    def _get_completed_dependencies(self, step: BaseStep) -> list[BaseStep]:
-        """Predecessors whose output is usable as input for ``step``."""
-        return [
-            dependency
-            for dependency in self.workflow._get_step_dependencies(step_id=step.step_id)
-            if dependency.get_status() is StepStatus.COMPLETED
-        ]
 
     async def _get_step_input_data(self, step: BaseStep) -> dict[str, Any]:
         step_input_data: dict[str, Any] = {}
-        for dependency in self._get_completed_dependencies(step):
+        for dependency in self.workflow._get_completed_dependencies(step):
             execution = self.workflow_executions.step_executions.get(dependency.step_id)
             if execution is not None:
                 step_input_data[dependency.step_id] = execution.result
@@ -261,7 +249,7 @@ class WorkflowRunner:
                 resolved_input_data = await self._get_step_input_data(step)
                 expected_input_keys = {
                     dependency.step_id
-                    for dependency in self._get_completed_dependencies(step)
+                    for dependency in self.workflow._get_completed_dependencies(step)
                 }
             result = await step.run(
                 input_data=resolved_input_data,
@@ -314,7 +302,7 @@ class WorkflowRunner:
                 step_id=step.step_id, step_execution=step_execution
             )
             self._post_process_step(step)
-            raise
+            raise WorkflowExecutionError(f"{type(e).__name__}: {e!s}")
         else:
             step.set_status(
                 status=StepStatus.COMPLETED,
@@ -341,11 +329,6 @@ class WorkflowRunner:
             self._post_process_step(step)
             return step
 
-    def _get_direct_step_descendants(self, step_id: str) -> list[str]:
-        """
-        Method that returns all structural next steps of the step id
-        """
-        return [edge.to_step for edge in self.workflow.edges if edge.from_step == step_id]
     def _post_process_step(self, step: BaseStep) -> None:
         """
         Method for setting the status to descendant steps if the provided step was ether skipped or failed
@@ -362,7 +345,7 @@ class WorkflowRunner:
         propagation_mapping: dict[StepStatus, StepStatus] = StepStatus.get_propagation_mapping()
 
 
-        for descendant in self._get_direct_step_descendants(step.step_id):
+        for descendant in self.workflow._get_direct_step_descendants(step.step_id):
             if descendant == step.step_id:
                 continue
             descendant_step: BaseStep = self.workflow.steps[descendant]
@@ -431,7 +414,7 @@ class WorkflowRunner:
                         continue
                     running_tasks.add(asyncio.create_task(self._execute_one_step(step=step, context=self.context)))
                 if running_tasks:
-                    done, pending = await asyncio.wait(running_tasks, return_when=asyncio.FIRST_COMPLETED)
+                    done, _ = await asyncio.wait(running_tasks, return_when=asyncio.FIRST_COMPLETED)
                     for task in list(running_tasks):
                         if task in done:
                             running_tasks.remove(task)
@@ -507,132 +490,13 @@ async def square(input: dict, _) -> Number:
 
 async def quadruple(input: dict[str, Number], _) -> Number:
     current_value: int = 0
-    for key in input:
-        current_value += input[key].value 
+    for value in input.values():
+        current_value += value.value 
     return Number(value=current_value*4)
 
 
-async def triple(input: dict[str, Number], _) -> Number:
-    #await asyncio.sleep(3)
-    return Number(value=input["add_ten"].value * 3)
-
-async def slow_triple(input: dict[str, Number], context) -> Number:
-    #await asyncio.sleep(8)
-    return Number(value=input["add_ten"].value * 3)
 async def not_reachable(input: dict[str, Number], _) -> Number:
     return Number(value=0)
-#completion_barrier = asyncio.Barrier(2)
-#async def double(input: dict[str, Number], _) -> Number:
-    #result = Number(value=input["add_ten"].value * 2)
-
-    #logger.debug("double reached synchronization barrier")
-    #await completion_barrier.wait()
-
-    #logger.debug("double released from synchronization barrier")
-    #return result
-
-
-#async def triple(input: dict[str, Number], _) -> Number:
-    #result = Number(value=input["add_ten"].value * 3)
-
-    #logger.debug("triple reached synchronization barrier")
-    #await completion_barrier.wait()
-
-    #logger.debug("triple released from synchronization barrier")
-    #return result
-def make_post_processing_test() -> tuple[Workflow, dict[str, BaseStep]]:
-    workflow = Workflow(
-        metadata=WorkflowMetadata(name="post-processing edge case")
-    )
-
-    add_ten_step = FunctionStep(
-        step_id="add_ten",
-        input_type=Number,
-        output_type=Number,
-        metadata=StepMetadata(name="add ten"),
-        func=add_ten,
-    )
-
-    subtract_five_step = FunctionStep(
-        step_id="subtract_five",
-        input_type={"add_ten": Number},
-        output_type=Number,
-        metadata=StepMetadata(name="subtract five"),
-        func=subtract_five,
-    )
-
-    double_step = FunctionStep(
-        step_id="double",
-        input_type={"add_ten": Number},
-        output_type=Number,
-        metadata=StepMetadata(name="double"),
-        func=double,
-    )
-
-    square_step = FunctionStep(
-        step_id="square",
-        input_type={"subtract_five": Number},
-        output_type=Number,
-        metadata=StepMetadata(name="square"),
-        func=square,
-    )
-
-    triple_step = FunctionStep(
-        step_id="triple",
-        input_type={"add_ten": Number},
-        output_type=Number,
-        metadata=StepMetadata(name="triple"),
-        func=slow_triple,
-    )
-
-    quadruple_step = FunctionStep(
-        step_id="quadruple",
-        input_type={
-            "double": Number,
-            "square": Number,
-            "triple": Number,
-        },
-        output_type=Number,
-        metadata=StepMetadata(name="quadruple"),
-        func=quadruple,
-    )
-
-    workflow.add_first_step(add_ten_step)
-    workflow.add_step(subtract_five_step)
-    workflow.add_step(double_step)
-    workflow.add_step(square_step)
-    workflow.add_step(triple_step)
-    workflow.add_step(quadruple_step)
-
-    workflow.add_edge(
-        Edge(
-            from_step="add_ten",
-            to_step="subtract_five",
-            condition=EdgeCondition(
-                type="output_based",
-                field="value",
-                operator=">",
-                value=20,
-            ),
-        )
-    )
-    workflow.add_edge(Edge(from_step="add_ten", to_step="double"))
-    workflow.add_edge(Edge(from_step="add_ten", to_step="triple"))
-    workflow.add_edge(Edge(from_step="subtract_five", to_step="square"))
-    workflow.add_edge(Edge(from_step="double", to_step="quadruple"))
-    workflow.add_edge(Edge(from_step="square", to_step="quadruple"))
-    workflow.add_edge(Edge(from_step="triple", to_step="quadruple"))
-
-    steps = {
-        "add_ten": add_ten_step,
-        "subtract_five": subtract_five_step,
-        "double": double_step,
-        "square": square_step,
-        "triple": triple_step,
-        "quadruple": quadruple_step,
-    }
-
-    return workflow, steps
 def use_deadlock(workflow: Workflow) -> None:
     workflow.add_step(
         FunctionStep(
@@ -938,9 +802,6 @@ async def main():
     workflow.add_step(quadruple_step)
     workflow.add_step(triple_step)
 
-
-
-    use_adversarial_branches(workflow)
 
     runner = WorkflowRunner(workflow)
     return await runner.run(first_input_data=Number(value=10))

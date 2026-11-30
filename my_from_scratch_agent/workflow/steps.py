@@ -9,6 +9,7 @@ from typing import Any
 from pydantic import BaseModel
 
 from my_from_scratch_agent.workflow.context import WorkflowContext
+from my_from_scratch_agent.workflow.exceptions import StepExecutionError
 
 logger = logging.getLogger(__name__)
 
@@ -220,7 +221,7 @@ class BaseStep(ABC):
         logger.info(
             f"Step {self.step_id} failed after {retry_count} retries. Error: {self._error}"
         )
-        raise Exception(f"Step {self.step_id} failed after {retry_count} retries.")
+        raise StepExecutionError(f"Step {self.step_id} failed after {retry_count} retries.")
 
 
 class FunctionStep(BaseStep):

@@ -1,7 +1,5 @@
-from typing import Any
 from enum import Enum
-
-from pydantic import BaseModel
+from typing import Any
 
 from my_from_scratch_agent.workflow.steps import StepExecution
 from my_from_scratch_agent.workflow.workflow import Workflow

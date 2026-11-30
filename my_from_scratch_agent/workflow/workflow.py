@@ -2,7 +2,6 @@ import logging
 
 from pydantic import BaseModel
 
-from my_from_scratch_agent.workflow.context import WorkflowContext
 from my_from_scratch_agent.workflow.edge import Edge
 from my_from_scratch_agent.workflow.steps import BaseStep, StepStatus
 
@@ -19,9 +18,7 @@ class WorkflowDefinitionError(ValueError):
 
 
 class Workflow:
-
     def __init__(self, metadata: WorkflowMetadata):
-
         self.first_step: BaseStep
         self.metadata = metadata
         self.steps: dict[str, BaseStep] = {}
@@ -77,7 +74,19 @@ class Workflow:
                         f"input type for step '{upstream_step_id}'; expected a type"
                     )
 
+    def _get_completed_dependencies(self, step: BaseStep) -> list[BaseStep]:
+        """Predecessors whose output is usable as input for ``step``."""
+        return [
+            dependency
+            for dependency in self._get_step_dependencies(step_id=step.step_id)
+            if dependency.get_status() is StepStatus.COMPLETED
+        ]
 
+    def _get_direct_step_descendants(self, step_id: str) -> list[str]:
+        """
+        Method that returns all structural next steps of the step id
+        """
+        return [edge.to_step for edge in self.edges if edge.from_step == step_id]
     def _get_last_steps(self) -> list[str]:
         last_steps: list[str] = []
         not_last_steps: list[str] = []
