@@ -13,6 +13,7 @@ from pydantic import BaseModel
 from my_from_scratch_agent.workflow.context import WorkflowContext
 from my_from_scratch_agent.workflow.steps import (
     FunctionStep,
+    StepExecutionError,
     StepMetadata,
     StepStatus,
     validate_step_input,
@@ -227,7 +228,7 @@ def test_function_failure_marks_the_step_failed_instead_of_passing_none():
     workflow = Workflow(WorkflowMetadata(name="function failure")).add_first_step(first)
     runner = WorkflowRunner(workflow)
 
-    with pytest.raises(Exception, match="failed after"):
+    with pytest.raises(StepExecutionError, match="failed after"):
         asyncio.run(runner.run(Number(value=1)))
 
     assert first.get_status() is StepStatus.FAILED
