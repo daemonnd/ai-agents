@@ -1,4 +1,3 @@
-from my_from_scratch_agent.memory import ListMemory
 import asyncio
 import signal
 from abc import ABC, abstractmethod
@@ -15,7 +14,7 @@ from my_from_scratch_agent.chat_completion_client import (
     OllamaChatCompletionClient,
 )
 from my_from_scratch_agent.context import AgentContext
-from my_from_scratch_agent.memory import BaseMemory
+from my_from_scratch_agent.memory import BaseMemory, ListMemory
 from my_from_scratch_agent.messages import (
     AssistantMessage,
     Message,
@@ -37,7 +36,7 @@ class BaseAgent(ABC):
     def __init__(
         self,
         model: BaseChatCompletionClient,
-        availible_tools: list[Tool],
+        available_tools: list[Tool],
         context: AgentContext,
         cancellation_token: CancellationToken,
         instructions: str,
@@ -47,7 +46,7 @@ class BaseAgent(ABC):
         self.instructions = instructions
         self.memory: BaseMemory = memory or ListMemory()
         self.model = model
-        self.availible_tools = availible_tools
+        self.available_tools = available_tools
         self.context: AgentContext = context
         self.cancellation_token = cancellation_token
 
@@ -56,11 +55,11 @@ class BaseAgent(ABC):
         pass
 
     @abstractmethod
-    async def run_stream(self, task: str) -> AsyncGenerator[Message, None]:
+    async def run_stream(self, task: str) -> AsyncGenerator[Message]:
         pass
 
     async def _execute_tool_call(self, called_tool: ToolCall) -> ToolMessage:
-        for tool in self.availible_tools:
+        for tool in self.available_tools:
             if tool.get_name() == called_tool.name:
                 print(f"Trying to execute tool {tool.get_name()}...")
                 try:
@@ -95,7 +94,7 @@ class BasicAgent(BaseAgent):
     def __init__(
         self,
         model: BaseChatCompletionClient,
-        availible_tools: list[Tool],
+        available_tools: list[Tool],
         context: AgentContext,
         cancellation_token: CancellationToken,
         instructions: str,
@@ -103,14 +102,13 @@ class BasicAgent(BaseAgent):
     ) -> None:
         super().__init__(
             model=model,
-            availible_tools=availible_tools,
+            available_tools=available_tools,
             context=context,
             memory=memory,
             instructions=instructions,
             cancellation_token=cancellation_token,
         )
 
-    from picoagents import ListMemory
 
     async def _prepare_llm_messages(self, task_messages: list[Message]) -> AgentContext:
         """
@@ -133,33 +131,43 @@ class BasicAgent(BaseAgent):
             ]
         )
 
+
     async def run(self, task: str) -> AgentContext:
-        current_context: AgentContext = await self._prepare_llm_messages(
+        current_context = await self._prepare_llm_messages(
             task_messages=[UserMessage(content=task)]
         )
+
         print(f"[red]Task: {task}[/red]")
+
         try:
             while True:
                 self.cancellation_token.check_cancellation()
+
                 response: ChatCompletionResponse = await self.model.create(
                     current_context.messages,
-                    tools=self.availible_tools,
+                    tools=self.available_tools,
                     cancellation_token=self.cancellation_token,
                 )
-                self.cancellation_token.check_cancellation()  # check cancellation token after model replied
+
+                self.cancellation_token.check_cancellation()
+
                 if not response.response_message and not response.tool_calls:
                     continue
-                current_context.append_message(
-                    AssistantMessage(
-                        content=response.response_message,
-                        tool_calls=response.tool_calls,
-                    )
+
+                assistant_message = AssistantMessage(
+                    content=response.response_message,
+                    tool_calls=response.tool_calls,
                 )
+                current_context.append_message(assistant_message)
+
                 print("\n[green]Model response:[/green]")
                 print(response)
+
                 if response.tool_calls:
-                    tools_to_execute: list[asyncio.Task[ToolMessage]] = [
-                        asyncio.create_task(self._execute_tool_call(called_tool))
+                    tools_to_execute = [
+                        asyncio.create_task(
+                            self._execute_tool_call(called_tool)
+                        )
                         for called_tool in response.tool_calls
                     ]
 
@@ -176,46 +184,47 @@ class BasicAgent(BaseAgent):
                         )
 
                         if cancellation_task in done:
-                            # Cancellation was requested.
                             for tool_task in tools_to_execute:
                                 if not tool_task.done():
                                     tool_task.cancel()
 
-                            # Wait for every tool task to finish its cleanup.
                             await asyncio.gather(
                                 *tools_to_execute,
                                 return_exceptions=True,
                             )
 
-                            # Propagate the application's cancellation exception.
                             cancellation_task.result()
 
-                        # The tool group completed first.
                         tool_call_results = tools_future.result()
-                        current_context.append_multiple_messages(tool_call_results)
-
-                    finally:
-                        # Always clean up the cancellation waiter.
-                        if not cancellation_task.done():
-                            cancellation_task.cancel()
-                        self.context.append_multiple_messages(
-                            current_context.messages[:-1]
+                        current_context.append_multiple_messages(
+                            tool_call_results
                         )
 
-                        await asyncio.gather(cancellation_task, return_exceptions=True)
+                    finally:
+                        if not cancellation_task.done():
+                            cancellation_task.cancel()
 
-                else:  # no tool, not empty message: AI wants to reply with a result
+                        await asyncio.gather(
+                            cancellation_task,
+                            return_exceptions=True,
+                        )
+
+                else:
+                    self.context.append_multiple_messages(
+                        current_context.messages[len(self.context.messages):]
+                    )
                     return self.context
+
         except OperationCancelled:
-            self.cancellation_token.reset_cancellation()
-            return self.context
+            raise
+
 
     async def consume_stream(self, context: list[Message]) -> ChatCompletionResponse:
         response_chunks: list[ChatCompletionResponseChunk] = []
         response_stream: AsyncGenerator[ChatCompletionResponseChunk] = (
             self.model.create_stream(
                 messages=context,
-                tools=self.availible_tools,
+                tools=self.available_tools,
                 cancellation_token=self.cancellation_token,
             )
         )
@@ -254,7 +263,7 @@ class BasicAgent(BaseAgent):
 
         return streaming_task.result()
 
-    async def run_stream(self, task: str) -> AsyncGenerator[Message, None]:
+    async def run_stream(self, task: str) -> AsyncGenerator[Message]:
         current_context: AgentContext = await self._prepare_llm_messages(
             task_messages=[UserMessage(content=task)]
         )
@@ -348,10 +357,7 @@ class BasicAgent(BaseAgent):
 
 
 async def main():
-    model = OllamaChatCompletionClient(
-        base_url="http://127.0.0.1:1234/v1",
-        model="mimo-v2.6-distill-qwen-9b",
-    )
+    model = OllamaChatCompletionClient()
     context = AgentContext()
     cancellation_token = CancellationToken()
     loop: AbstractEventLoop = asyncio.get_running_loop()
@@ -359,7 +365,7 @@ async def main():
     agent = BasicAgent(
         model=model,
         instructions=SYSTEM_PROMPT,
-        availible_tools=[
+        available_tools=[
             Tool(description="Calculate simple math", to_exec=math_tool),
             Tool(
                 description="Get current local date and time",
@@ -383,9 +389,7 @@ async def main():
             await agent.memory.add(content=task.removeprefix("/remember"))
             print(f"Writing {task.removeprefix('/remember')} to memory.")
             continue
-        result: AsyncGenerator[Message] = agent.run_stream(task=task)
-        async for chunk in result:
-            pass
+        print(await agent.run(task))
 
 
 if __name__ == "__main__":
