@@ -48,6 +48,15 @@ class Workflow:
         exactly the direct predecessors of that step, so adding an incoming edge
         later fails loudly instead of silently producing the wrong input dict.
         """
+        if not self.steps:
+            raise WorkflowDefinitionError(
+                "The workflow does not have steps"
+            )
+        if not self.first_step:
+            raise WorkflowDefinitionError(
+                "The workflow does not have any first step"
+            )
+
         for step in self.steps.values():
             if not isinstance(step.input_type, dict):
                 raise WorkflowDefinitionError(
