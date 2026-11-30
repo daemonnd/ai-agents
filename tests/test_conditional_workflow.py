@@ -12,17 +12,14 @@ import asyncio
 
 from pydantic import BaseModel
 
-from my_from_scratch_agent.workflow.workflow_runner import (
-    Edge,
-    EdgeCondition,
+from my_from_scratch_agent.workflow.context import WorkflowContext
+from my_from_scratch_agent.workflow.edge import Edge, EdgeCondition
+from my_from_scratch_agent.workflow.steps import (
     FunctionStep,
     StepMetadata,
     StepStatus,
-    Workflow,
-    WorkflowContext,
-    WorkflowMetadata,
-    WorkflowRunner,
 )
+from my_from_scratch_agent.workflow.workflow import Workflow, WorkflowMetadata
 
 
 class Number(BaseModel):
