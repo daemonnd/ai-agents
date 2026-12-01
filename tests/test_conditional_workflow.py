@@ -9,9 +9,18 @@ no-route case. They intentionally do not test concurrent fan-out execution.
 """
 
 import asyncio
+import json
 
+import pytest
 from pydantic import BaseModel
 
+from my_from_scratch_agent.context import AgentContext
+from my_from_scratch_agent.messages import AssistantMessage, UserMessage
+from my_from_scratch_agent.workflow.context import WorkflowContext
+from my_from_scratch_agent.workflow.edge import Edge, EdgeCondition
+from my_from_scratch_agent.workflow.exceptions import StepExecutionError
+from my_from_scratch_agent.workflow.steps import (
+    AgentStep,
 from my_from_scratch_agent.workflow.context import WorkflowContext
 from my_from_scratch_agent.workflow.edge import Edge, EdgeCondition
 from my_from_scratch_agent.workflow.steps import (
@@ -20,12 +29,31 @@ from my_from_scratch_agent.workflow.steps import (
     StepStatus,
 )
 from my_from_scratch_agent.workflow.workflow import Workflow, WorkflowMetadata
+from my_from_scratch_agent.workflow.workflow_runner import WorkflowRunner
 
 
 class Number(BaseModel):
     value: int
 
+class FakeAgent:
+    async def run(self, task: str) -> AgentContext:
+        raise NotImplementedError
 
+
+def make_agent_step(agent, output_type=Number) -> AgentStep:
+    return AgentStep(
+        step_id="agent_step",
+        input_type=Number,
+        output_type=output_type,
+        metadata=StepMetadata(name="agent_step"),
+        agent=agent,
+        task="Process the input.",
+        additional_context_fields=[],
+    )
+
+
+def make_context() -> WorkflowContext:
+    return WorkflowContext()
 async def add_ten(x: Number, _) -> Number:
     return Number(value=x.value + 10)
 
@@ -137,6 +165,145 @@ def make_conditional_workflow(calls=None, *, high_operator=">="):
         "quadruple": quadruple_step,
     }
 
+def test_agent_step_returns_validated_pydantic_model(monkeypatch):
+    agent = FakeAgent()
+
+    async def fake_run(*, task):
+        return AgentContext(
+            messages=[
+                UserMessage(content=task),
+                AssistantMessage(content='{"value": 100}', tool_calls=[]),
+            ]
+        )
+
+    monkeypatch.setattr(agent, "run", fake_run)
+
+    step = make_agent_step(agent)
+
+    result = asyncio.run(
+        step.execute(
+            input_data=Number(value=10),
+            context=make_context(),
+        )
+    )
+
+    assert isinstance(result, Number)
+    assert result.value == 100
+
+def test_agent_step_returns_assistant_message(monkeypatch):
+    agent = FakeAgent()
+
+    expected_message = AssistantMessage(
+        content="The result is 100.",
+        tool_calls=[],
+    )
+
+    async def fake_run(*, task):
+        return AgentContext(
+            messages=[
+                UserMessage(content=task),
+                expected_message,
+            ]
+        )
+
+    monkeypatch.setattr(agent, "run", fake_run)
+
+    step = make_agent_step(agent, output_type=AssistantMessage)
+
+    result = asyncio.run(
+        step.execute(
+            input_data=Number(value=10),
+            context=make_context(),
+        )
+    )
+
+    assert isinstance(result, AssistantMessage)
+    assert result.content == expected_message.content
+
+
+def test_agent_step_fails_on_invalid_json(monkeypatch):
+    agent = FakeAgent()
+
+    async def fake_run(*, task):
+        return AgentContext(
+            messages=[
+                UserMessage(content=task),
+                AssistantMessage(content="This is not JSON", tool_calls=[]),
+            ]
+        )
+
+    monkeypatch.setattr(agent, "run", fake_run)
+
+    step = make_agent_step(agent)
+
+    with pytest.raises(json.JSONDecodeError):
+        asyncio.run(
+            step.execute(
+                input_data=Number(value=10),
+                context=make_context(),
+            )
+        )
+
+def test_agent_step_fails_on_empty_agent_context(monkeypatch):
+    agent = FakeAgent()
+
+    async def fake_run(*, task):
+        return AgentContext(messages=[])
+
+    monkeypatch.setattr(agent, "run", fake_run)
+
+    step = make_agent_step(agent)
+
+    with pytest.raises(StepExecutionError):
+        asyncio.run(
+            step.execute(
+                input_data=Number(value=10),
+                context=make_context(),
+            )
+        )
+
+
+def test_agent_step_propagates_agent_exception(monkeypatch):
+    agent = FakeAgent()
+
+    async def fake_run(*, task):
+        raise RuntimeError("Model execution failed")
+
+    monkeypatch.setattr(agent, "run", fake_run)
+
+    step = make_agent_step(agent)
+
+    with pytest.raises(RuntimeError, match="Model execution failed"):
+        asyncio.run(
+            step.execute(
+                input_data=Number(value=10),
+                context=make_context(),
+            )
+        )
+
+    assert step._error == "Model execution failed"
+
+def test_agent_step_fails_when_final_message_is_not_assistant(monkeypatch):
+    agent = FakeAgent()
+
+    async def fake_run(*, task):
+        return AgentContext(
+            messages=[
+                UserMessage(content=task),
+            ]
+        )
+
+    monkeypatch.setattr(agent, "run", fake_run)
+
+    step = make_agent_step(agent)
+
+    with pytest.raises(StepExecutionError):
+        asyncio.run(
+            step.execute(
+                input_data=Number(value=10),
+                context=make_context(),
+            )
+        )
 def test_inactive_branch_propagates_status_to_all_descendants():
     calls = []
 

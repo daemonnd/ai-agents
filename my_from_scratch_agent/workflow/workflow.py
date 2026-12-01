@@ -48,7 +48,7 @@ class Workflow:
         exactly the direct predecessors of that step, so adding an incoming edge
         later fails loudly instead of silently producing the wrong input dict.
         """
-        if not self.steps:
+        if not self.steps and not self.first_step:
             raise WorkflowDefinitionError(
                 "The workflow does not have steps"
             )
@@ -57,6 +57,13 @@ class Workflow:
                 "The workflow does not have any first step"
             )
 
+        for edge in self.edges:
+            if not self.steps.get(edge.from_step) or not self.steps.get(edge.to_step):
+                if edge.from_step == self.first_step.step_id and self.steps.get(edge.to_step):
+                    continue
+                raise WorkflowDefinitionError(
+                    f"The edge '{edge}' points to a nonexistent step: '{edge.from_step if not self.steps.get(edge.from_step) else edge.to_step}'"
+                )
         for step in self.steps.values():
             if not isinstance(step.input_type, dict):
                 raise WorkflowDefinitionError(

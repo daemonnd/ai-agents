@@ -1,4 +1,5 @@
 import inspect
+import json
 import logging
 from abc import ABC, abstractmethod
 from collections.abc import Callable
@@ -8,6 +9,8 @@ from typing import Any
 
 from pydantic import BaseModel
 
+from my_from_scratch_agent.agent import BaseAgent
+from my_from_scratch_agent.messages import AssistantMessage
 from my_from_scratch_agent.workflow.context import WorkflowContext
 from my_from_scratch_agent.workflow.exceptions import StepExecutionError
 
@@ -221,7 +224,7 @@ class BaseStep(ABC):
         logger.info(
             f"Step {self.step_id} failed after {retry_count} retries. Error: {self._error}"
         )
-        raise StepExecutionError(f"Step {self.step_id} failed after {retry_count} retries.")
+        raise StepExecutionError(f"Step {self.step_id} failed after {retry_count} retries. Error: {self._error}")
 
 
 class FunctionStep(BaseStep):
@@ -257,3 +260,87 @@ class FunctionStep(BaseStep):
                 return result
             else:
                 return result
+
+class AgentStep(BaseStep):
+    def __init__(
+            self,
+            step_id: str,
+            input_type: InputType, 
+            output_type: type[BaseModel], 
+            metadata: StepMetadata, 
+            agent: BaseAgent, 
+            task: str, 
+            additional_context_fields: list[str]
+        ) -> None:
+        """
+        Parameters:
+            - additional_context_fields: the fields of the workflow's shared context that the agent receives
+            - output_type: ether `AssistantMessage` (when the agent replies with a text response) or a BaseModel. If it is a BaseModel it will take the message content and try converting it into the BaseModel
+        """
+        super().__init__(step_id, input_type, output_type, metadata)
+        self.agent: BaseAgent = agent
+        self.task: str = task
+        self.additional_context_fields: list[str] = additional_context_fields
+    def _get_additional_context(self, context: WorkflowContext) -> str:
+        additional_context: dict[str, Any] = {}
+        for field in self.additional_context_fields:
+            result = context.get(field)
+            if result is None:
+                logger.warning(f"WorklfowContext field '{field}' for agent step {self.step_id} is not in the actual WorkflowContext")
+            additional_context[field] = result
+            
+        return str(additional_context)
+    def _get_task_string(self, input_data: Any, context: WorkflowContext) -> str:
+        task_string = f"""
+        Task: 
+        {self.task}
+
+Input Data:
+{input_data!s}
+
+Additional Shared Workflow Context:
+{self._get_additional_context(context)}
+"""
+        if self.output_type != AssistantMessage:
+            task_string +=f"""
+Required Output Format:
+{json.dumps(self.output_type.model_json_schema(), indent=2)}
+
+Important:
+- no surrounding markdown fences
+- no surrounding commentary
+- literally only follow that schema while putting in the values
+"""
+        return task_string
+    async def execute(self, input_data: Any, context: WorkflowContext) -> Any:
+        try:
+            result = await self.agent.run(
+                task=self._get_task_string(input_data=input_data, context=context)
+            )
+        
+        except Exception as e:
+            self._error = str(e)
+            logger.error(
+                f"Error executing agent step with id {self.step_id}: {type(e).__name__}: {e}"
+            )
+            raise  # let BaseStep.run mark the step FAILED instead of recording None as a result
+        else:
+            if not result:
+                raise StepExecutionError(f"Result of agent step {self.step_id} is empty: {result}")
+            if not result.messages:
+                raise StepExecutionError(f"Result Messages of agent step {self.step_id} is empty: {result.messages}")
+            last_message = result.messages[-1]
+            logger.debug(f"Agent step {self.step_id} agent messages: {result.messages}")
+            if self.output_type == AssistantMessage:
+                if isinstance(last_message, AssistantMessage):
+                    return result.messages[-1]
+                else:
+                    logger.warning(f"Declared output type for step {self.step_id} is {self.output_type}, \
+                                   but the last message from the agent conversation history is not an AssistantMessage.")
+
+            if isinstance(last_message, AssistantMessage):
+                if last_message:
+                    return self.output_type.model_validate(json.loads(last_message.content))
+                else:
+                    raise StepExecutionError(f"The last Agent Message of step {self.step_id} seems to be empty and not of a BaseModel: {last_message}, output type: {self.output_type}")
+            raise StepExecutionError(f"The expected return type '{self.output_type.__name__}' but got a result of type '{type(last_message).__name__}'")
