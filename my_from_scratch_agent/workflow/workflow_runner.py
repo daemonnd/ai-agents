@@ -8,15 +8,16 @@ from openai import BaseModel
 
 from my_from_scratch_agent import log_config  # noqa: F401
 from my_from_scratch_agent.agent import BasicAgent
-from my_from_scratch_agent.chat_completion_client import OllamaChatCompletionClient
 from my_from_scratch_agent.cancellation import CancellationToken
+from my_from_scratch_agent.chat_completion_client import OllamaChatCompletionClient
 from my_from_scratch_agent.context import AgentContext
+from my_from_scratch_agent.messages import AssistantMessage
 from my_from_scratch_agent.workflow.context import WorkflowContext
 from my_from_scratch_agent.workflow.edge import Edge
 from my_from_scratch_agent.workflow.exceptions import (
     NoInputError,
+    StepExecutionError,
     WorkflowDeadlock,
-    WorkflowExecutionError,
     WorkflowStructureError,
 )
 from my_from_scratch_agent.workflow.steps import (
@@ -307,7 +308,7 @@ class WorkflowRunner:
                 step_id=step.step_id, step_execution=step_execution
             )
             self._post_process_step(step)
-            raise WorkflowExecutionError(f"{type(e).__name__}: {e!s}")
+            raise StepExecutionError(f"step {step.step_id} failed: {type(e).__name__}: {e!s}")
         else:
             step.set_status(
                 status=StepStatus.COMPLETED,
@@ -494,11 +495,13 @@ async def main():
     agent_step: AgentStep = AgentStep(
         step_id="agent_step",
         input_type={"add_ten": Number},
-        output_type=Number,
+        output_type=AssistantMessage,
         metadata=StepMetadata(name="agent step", max_retries=3),
         agent=agent,
-        task="if the number is higher then 30, return a number object with the value 25.\
-              if the initial input is higher then then do that with the value 50 else return it with the value 100",
+        task=("if the number is higher then 30, return a number object with the value 25."
+              "if the initial input is higher then then do that with the value 50 else return it with the value 100"
+            "make sure to also explain why you made that choice"
+                ),
         additional_context_fields=["initial_input"]
     )
     square_step = FunctionStep(
@@ -511,10 +514,10 @@ async def main():
     workflow = Workflow(metadata=WorkflowMetadata(name="differnt step types test"))
     workflow.add_first_step(add_ten_step)
     workflow.add_step(agent_step)
-    workflow.add_step(square_step)
+    #workflow.add_step(square_step)
 
     workflow.add_edge(Edge(from_step="add_ten", to_step="agent_step"))
-    workflow.add_edge(Edge(from_step="agent_step", to_step="square"))
+    #workflow.add_edge(Edge(from_step="agent_step", to_step="square"))
     runner = WorkflowRunner(workflow)
     return await runner.run(first_input_data=Number(value=10))
 

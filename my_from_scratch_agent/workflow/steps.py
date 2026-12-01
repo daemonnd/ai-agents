@@ -224,7 +224,7 @@ class BaseStep(ABC):
         logger.info(
             f"Step {self.step_id} failed after {retry_count} retries. Error: {self._error}"
         )
-        raise StepExecutionError(f"Step {self.step_id} failed after {retry_count} retries.")
+        raise StepExecutionError(f"Step {self.step_id} failed after {retry_count} retries. Error: {self._error}")
 
 
 class FunctionStep(BaseStep):
@@ -342,5 +342,5 @@ Important:
                 if last_message:
                     return self.output_type.model_validate(json.loads(last_message.content))
                 else:
-                    logger.warning(f"The last Agent Message of step {self.step_id} seems to be empty and not of a BaseModel: {last_message}, output type: {self.output_type}")
-            return result
+                    raise StepExecutionError(f"The last Agent Message of step {self.step_id} seems to be empty and not of a BaseModel: {last_message}, output type: {self.output_type}")
+            raise StepExecutionError(f"The expected return type '{self.output_type.__name__}' but got a result of type '{type(last_message).__name__}'")
