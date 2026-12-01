@@ -11,6 +11,10 @@ import pytest
 from pydantic import BaseModel
 
 from my_from_scratch_agent.workflow.context import WorkflowContext
+from my_from_scratch_agent.workflow.edge import Edge, EdgeCondition
+from my_from_scratch_agent.workflow.exceptions import (
+    NoInputError,
+)
 from my_from_scratch_agent.workflow.steps import (
     FunctionStep,
     StepExecutionError,
@@ -23,12 +27,7 @@ from my_from_scratch_agent.workflow.workflow import (
     WorkflowDefinitionError,
     WorkflowMetadata,
 )
-from my_from_scratch_agent.workflow.workflow_runner import (
-    Edge,
-    EdgeCondition,
-    NoInputError,
-    WorkflowRunner,
-)
+from my_from_scratch_agent.workflow.workflow_runner import WorkflowRunner
 
 
 class Number(BaseModel):
