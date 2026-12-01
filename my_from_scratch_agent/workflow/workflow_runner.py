@@ -16,8 +16,8 @@ from my_from_scratch_agent.workflow.context import WorkflowContext
 from my_from_scratch_agent.workflow.edge import Edge
 from my_from_scratch_agent.workflow.exceptions import (
     NoInputError,
-    StepExecutionError,
     WorkflowDeadlock,
+    WorkflowExecutionError,
     WorkflowStructureError,
 )
 from my_from_scratch_agent.workflow.steps import (
@@ -308,7 +308,7 @@ class WorkflowRunner:
                 step_id=step.step_id, step_execution=step_execution
             )
             self._post_process_step(step)
-            raise StepExecutionError(f"step {step.step_id} failed: {type(e).__name__}: {e!s}")
+            raise WorkflowExecutionError(f"step {step.step_id} failed: {type(e).__name__}: {e!s}")
         else:
             step.set_status(
                 status=StepStatus.COMPLETED,
