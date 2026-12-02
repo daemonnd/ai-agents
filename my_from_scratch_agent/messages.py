@@ -9,6 +9,14 @@ from my_from_scratch_agent.tools import ToolCall
 
 class Message(BaseModel):
     @classmethod
+    def to_message_list(cls, task: str | Message | list[Message]) -> list[Message]:
+        if isinstance(task, str):
+            return [UserMessage(content=task)]
+        if isinstance(task, Message):
+            return [task]
+        return task
+
+    @classmethod
     def convert_to_openai(
         cls, messages: list[Self]
     ) -> list[ChatCompletionMessageParam]:

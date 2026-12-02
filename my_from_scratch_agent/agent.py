@@ -4,6 +4,7 @@ from abc import ABC, abstractmethod
 from asyncio import AbstractEventLoop
 from collections.abc import AsyncGenerator
 
+from picoagents import Agent
 from rich import print
 
 from my_from_scratch_agent.cancellation import CancellationToken, OperationCancelled
@@ -51,11 +52,11 @@ class BaseAgent(ABC):
         self.cancellation_token = cancellation_token
 
     @abstractmethod
-    async def run(self, task: str) -> AgentContext:
+    async def run(self, task: str | Message | list[Message]) -> AgentContext:
         pass
 
     @abstractmethod
-    async def run_stream(self, task: str) -> AsyncGenerator[Message]:
+    async def run_stream(self, task: str | Message | list[Message]) -> AsyncGenerator[Message]:
         pass
 
     async def _execute_tool_call(self, called_tool: ToolCall) -> ToolMessage:
@@ -131,10 +132,9 @@ class BasicAgent(BaseAgent):
             ]
         )
 
-
-    async def run(self, task: str) -> AgentContext:
+    async def run(self, task: str | Message | list[Message]) -> AgentContext:
         current_context = await self._prepare_llm_messages(
-            task_messages=[UserMessage(content=task)]
+            task_messages=Message.to_message_list(task)
         )
 
         print(f"[red]Task: {task}[/red]")
@@ -263,9 +263,9 @@ class BasicAgent(BaseAgent):
 
         return streaming_task.result()
 
-    async def run_stream(self, task: str) -> AsyncGenerator[Message]:
+    async def run_stream(self, task: str | Message | list[Message]) -> AsyncGenerator[Message]:
         current_context: AgentContext = await self._prepare_llm_messages(
-            task_messages=[UserMessage(content=task)]
+            task_messages=Message.to_message_list(task)
         )
         print(f"Current context: {current_context}")
         empty_response_amount = 0
