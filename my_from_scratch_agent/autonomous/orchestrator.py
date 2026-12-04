@@ -8,7 +8,12 @@ from pydantic import BaseModel, Field
 from rich import print
 
 from my_from_scratch_agent.agent import BaseAgent, BasicAgent
-from my_from_scratch_agent.autonomous.termination import TextMentionTermination
+from my_from_scratch_agent.autonomous.termination import (
+    BaseTermination,
+    MaxMessageTermination,
+    StopMessage,
+    TextMentionTermination,
+)
 from my_from_scratch_agent.cancellation import CancellationToken
 from my_from_scratch_agent.chat_completion_client import (
     OllamaChatCompletionClient,
@@ -41,9 +46,10 @@ class AgentResponse(BaseModel):
     usage: AgentUsage = Field(description="The total usage that the agent consumed")
     source: str = Field(description="The Agent that produced the final response")
     timestamp: datetime = Field(description="When the agent response finished generating", default_factory=datetime.now)
+    stop_message: StopMessage = Field(description="Why the agent replied and did not continue")
 
 class BaseOrchestrator(ABC):
-    def __init__(self, agents: list[BaseAgent], termination: TextMentionTermination, max_iterations: int = 50) -> None:
+    def __init__(self, agents: list[BaseAgent], termination: BaseTermination, max_iterations: int = 50) -> None:
         super().__init__()
         self.agents = agents
         self.termination = termination
@@ -59,6 +65,10 @@ class BaseOrchestrator(ABC):
     async def update_shared_state(self, context: list[Message]) -> None:
         pass
 
+    def reset(self):
+        self.termination.reset()
+        self.iterations_passed = 0
+
     async def execute_agent(self, agent: BaseAgent, messages: list[Message]) -> AsyncGenerator[Message]:
         async for message in agent.run_stream(messages):
             yield message
@@ -68,9 +78,10 @@ class BaseOrchestrator(ABC):
         context = Message.to_message_list(task)
         next_agent: BaseAgent | None = None
         new_messages: list[Message] = []
+        stop_message: StopMessage | None = None
         while self.iterations_passed < self.max_iterations:
+            next_agent = await self.select_next_agent(new_messages, next_agent) # new_messages are the messages from the last iteration
             new_messages.clear()
-            next_agent = await self.select_next_agent(new_messages, next_agent)
             if not next_agent:
                 raise NoNextAgentError("There is no next agent, because select_next_agent returned None")
             context: list[Message] = await self.prepare_context_for_agent(context)
@@ -80,18 +91,23 @@ class BaseOrchestrator(ABC):
 
             context.extend(new_messages)
             self.iterations_passed += 1
-            if self.termination.is_met(new_messages):
-                break
+            stop_message = self.termination.check(new_messages)
             await self.update_shared_state(context)
+            if stop_message:
+                break
 
         yield AgentResponse(
             messages=context,
             usage=AgentUsage(duration=0, llm_calls=0, tokens_input=0, tokens_output=0),
-            source=self.termination.__class__.__name__, # TODO make this maybe rather the agent?
+            source=next_agent.name if next_agent else "Unknown",
+            stop_message=stop_message or StopMessage(
+                reason=f"Max iteration amount of {self.max_iterations} reached",
+                source="MaxIterationsReached"
+            )
         )
 
 class RoundRobinOrchestrator(BaseOrchestrator):
-    def __init__(self, agents: list[BaseAgent], termination: TextMentionTermination, max_iterations: int = 50) -> None:
+    def __init__(self, agents: list[BaseAgent], termination: BaseTermination, max_iterations: int = 50) -> None:
         super().__init__(agents, termination, max_iterations)
     async def select_next_agent(self, previous_result: list[Message] | None, previous_agent: BaseAgent | None) -> BaseAgent:
         the_next_one: bool = False
@@ -137,8 +153,8 @@ async def main():
         cancellation_token=CancellationToken(),
         instructions=("You are a professional critic of short articles. "
         "If the written article from the writer is good enough, make sure to mention 'DONE', which will terminate the process "
-        "Make sure to only use 'DONE' if the article is really good enough. The first time you review the article you should give constructive "
-        "feedback instead of replying with 'DONE' immediately. "
+        #"Make sure to only use 'DONE' if the article is really good enough. The first time you review the article you should give constructive "
+        #"feedback instead of replying with 'DONE' immediately. "
         "IMPORTANT: \n To know when this agent loop is done, the orchestrator will check for the word 'DONE' in your response. so do NOT use 'DONE' if the article is not good enough. "
         "For example, 'your article is not DONE' is something that will trigger the mechanism that the article is done."
 
@@ -149,8 +165,8 @@ async def main():
 
     orchestrator = RoundRobinOrchestrator(
         agents=[writer, critic],
-        termination=TextMentionTermination("DONE"),
-        max_iterations=4
+        termination=(TextMentionTermination("DONE") & MaxMessageTermination(4)),
+        max_iterations=50
     )
     async for event in orchestrator.run_stream(task="Write a short article about the benefits of local AI"):
         print(event)
