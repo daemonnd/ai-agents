@@ -56,17 +56,20 @@ class Message(BaseModel):
                 )
         return cast(list[ChatCompletionMessageParam], result)
 
+    source: str = Field(description="What or who generated / provided the message")
 
 class SystemMessage(Message):
     content: str
-
+    source: str = Field(default="system")
 
 class UserMessage(Message):
     content: str
+    source: str = Field(default="user")
 
 
 class AssistantMessage(Message):
     content: str | None = None
+    source: str
     tool_calls: list[ToolCall] = Field(default_factory=list)
 
 
