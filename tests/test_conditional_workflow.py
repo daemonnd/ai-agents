@@ -169,7 +169,7 @@ def test_agent_step_returns_validated_pydantic_model(monkeypatch):
         return AgentContext(
             messages=[
                 UserMessage(content=task),
-                AssistantMessage(content='{"value": 100}', tool_calls=[]),
+                AssistantMessage(content='{"value": 100}', tool_calls=[], source="test"),
             ]
         )
 
@@ -192,6 +192,7 @@ def test_agent_step_returns_assistant_message(monkeypatch):
 
     expected_message = AssistantMessage(
         content="The result is 100.",
+        source="test",
         tool_calls=[],
     )
 
@@ -225,7 +226,7 @@ def test_agent_step_fails_on_invalid_json(monkeypatch):
         return AgentContext(
             messages=[
                 UserMessage(content=task),
-                AssistantMessage(content="This is not JSON", tool_calls=[]),
+                AssistantMessage(content="This is not JSON", tool_calls=[], source="test"),
             ]
         )
 
