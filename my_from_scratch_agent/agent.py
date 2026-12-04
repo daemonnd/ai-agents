@@ -4,7 +4,6 @@ from abc import ABC, abstractmethod
 from asyncio import AbstractEventLoop
 from collections.abc import AsyncGenerator
 
-from picoagents import Agent
 from rich import print
 
 from my_from_scratch_agent.cancellation import CancellationToken, OperationCancelled
@@ -36,20 +35,22 @@ from my_from_scratch_agent.tools import (
 class BaseAgent(ABC):
     def __init__(
         self,
+        name: str,
         model: BaseChatCompletionClient,
         available_tools: list[Tool],
-        context: AgentContext,
-        cancellation_token: CancellationToken,
         instructions: str,
+        context: AgentContext | None = None,
+        cancellation_token: CancellationToken | None = None,
         memory: BaseMemory | None = None,
     ) -> None:
         super().__init__()
+        self.name = name
         self.instructions = instructions
         self.memory: BaseMemory = memory or ListMemory()
         self.model = model
         self.available_tools = available_tools
-        self.context: AgentContext = context
-        self.cancellation_token = cancellation_token
+        self.context: AgentContext = context or AgentContext()
+        self.cancellation_token = cancellation_token or CancellationToken()
 
     @abstractmethod
     async def run(self, task: str | Message | list[Message]) -> AgentContext:
@@ -72,6 +73,7 @@ class BaseAgent(ABC):
                     )
                     return ToolMessage(
                         tool_name=tool.get_name(),
+                        source=self.name,
                         result=str(result),
                         tool_call=called_tool,
                         success=True,
@@ -81,6 +83,7 @@ class BaseAgent(ABC):
                     print(f"[red][bold]\nToolExecutionError: {e!s}[/red][/bold]")
                     return ToolMessage(
                         tool_name=tool.get_name(),
+                        source=self.name,
                         result=f"ToolExecutionError: {e!s}",
                         tool_call_id=called_tool.id,
                         success=False,
@@ -93,22 +96,16 @@ SYSTEM_PROMPT = "You are a helpful assistant. Use tools when appropriate."
 
 class BasicAgent(BaseAgent):
     def __init__(
-        self,
-        model: BaseChatCompletionClient,
-        available_tools: list[Tool],
-        context: AgentContext,
-        cancellation_token: CancellationToken,
-        instructions: str,
-        memory: BaseMemory | None = None,
-    ) -> None:
-        super().__init__(
-            model=model,
-            available_tools=available_tools,
-            context=context,
-            memory=memory,
-            instructions=instructions,
-            cancellation_token=cancellation_token,
-        )
+            self,
+            name: str, 
+            model: BaseChatCompletionClient, 
+            available_tools: list[Tool], 
+            instructions: str, 
+            context: AgentContext | None = None, 
+            cancellation_token: CancellationToken | None = None, 
+            memory: BaseMemory | None = None
+        ) -> None:
+        super().__init__(name, model, available_tools, instructions, context, cancellation_token, memory)
 
 
     async def _prepare_llm_messages(self, task_messages: list[Message]) -> AgentContext:
@@ -157,6 +154,7 @@ class BasicAgent(BaseAgent):
                 assistant_message = AssistantMessage(
                     content=response.response_message,
                     tool_calls=response.tool_calls,
+                    source=self.name
                 )
                 current_context.append_message(assistant_message)
 
@@ -284,7 +282,7 @@ class BasicAgent(BaseAgent):
                         )
                         raise OperationCancelled()
                 model_response = AssistantMessage(
-                    content=response.response_message, tool_calls=response.tool_calls
+                    content=response.response_message, tool_calls=response.tool_calls, source=self.name
                 )
                 current_context.append_message(model_response)
                 self.context.append_message(
@@ -363,6 +361,7 @@ async def main():
     loop: AbstractEventLoop = asyncio.get_running_loop()
     loop.add_signal_handler(signal.SIGINT, cancellation_token.set_cancellation)
     agent = BasicAgent(
+        name="agent",
         model=model,
         instructions=SYSTEM_PROMPT,
         available_tools=[
