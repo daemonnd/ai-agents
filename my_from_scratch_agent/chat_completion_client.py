@@ -7,7 +7,6 @@ from typing import Any, cast
 
 from openai import AsyncOpenAI
 from openai.types.chat import (
-    ChatCompletionChunk,
     ChatCompletionStreamOptionsParam,
     ChatCompletionToolParam,
 )
@@ -66,7 +65,7 @@ class BaseChatCompletionClient(ABC):
         tools: list[Tool],
         cancellation_token: CancellationToken,
         model_parameters: dict[str, Any] = {},
-    ) -> AsyncGenerator[ChatCompletionResponseChunk, None]:
+    ) -> AsyncGenerator[ChatCompletionResponseChunk]:
         pass
 
     @abstractmethod
@@ -154,7 +153,7 @@ class OllamaChatCompletionClient(BaseChatCompletionClient):
         tools: list[Tool],
         cancellation_token: CancellationToken,
         model_parameters: dict[str, Any] | None = None,
-    ) -> AsyncGenerator[ChatCompletionResponseChunk, None]:
+    ) -> AsyncGenerator[ChatCompletionResponseChunk]:
         stream = None
         try:
             model_params = model_parameters or {}
