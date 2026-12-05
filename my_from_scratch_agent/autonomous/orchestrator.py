@@ -1,5 +1,6 @@
-
 import asyncio
+import logging
+import time
 from abc import ABC, abstractmethod
 from collections.abc import AsyncGenerator
 from datetime import datetime
@@ -7,6 +8,7 @@ from datetime import datetime
 from pydantic import BaseModel, Field
 from rich import print
 
+from my_from_scratch_agent import log_config  # noqa: F401
 from my_from_scratch_agent.agent import BaseAgent, BasicAgent
 from my_from_scratch_agent.autonomous.termination import (
     BaseTermination,
@@ -21,6 +23,7 @@ from my_from_scratch_agent.chat_completion_client import (
 from my_from_scratch_agent.context import AgentContext
 from my_from_scratch_agent.messages import Message, SystemMessage
 
+logger = logging.getLogger(__name__)
 
 class NoNextAgentError(Exception):
     def __init__(self, *args):
@@ -75,16 +78,20 @@ class BaseOrchestrator(ABC):
 
 
     async def run_stream(self, task: str | Message | list[Message]) -> AsyncGenerator[Message | AgentResponse]:
+        start_time: float = time.perf_counter()
         context = Message.to_message_list(task)
         next_agent: BaseAgent | None = None
         new_messages: list[Message] = []
         stop_message: StopMessage | None = None
         while self.iterations_passed < self.max_iterations:
+            logger.info(f"Starting iteration {self.iterations_passed + 1} of {self.max_iterations}")
             next_agent = await self.select_next_agent(new_messages, next_agent) # new_messages are the messages from the last iteration
             new_messages.clear()
             if not next_agent:
                 raise NoNextAgentError("There is no next agent, because select_next_agent returned None")
+            logger.debug(f"Selected next agent: {next_agent.name}")
             context: list[Message] = await self.prepare_context_for_agent(context)
+            logger.debug("Prepared context for next agent, executing it.")
             async for message in self.execute_agent(next_agent, context):
                 new_messages.append(message)
                 yield message
@@ -94,11 +101,12 @@ class BaseOrchestrator(ABC):
             stop_message = self.termination.check(new_messages)
             await self.update_shared_state(context)
             if stop_message:
+                logger.info("Termination condition met, interrupting the loop")
                 break
 
         yield AgentResponse(
             messages=context,
-            usage=AgentUsage(duration=0, llm_calls=0, tokens_input=0, tokens_output=0),
+            usage=AgentUsage(duration=time.perf_counter() - start_time, llm_calls=0, tokens_input=0, tokens_output=0),
             source=next_agent.name if next_agent else "Unknown",
             stop_message=stop_message or StopMessage(
                 reason=f"Max iteration amount of {self.max_iterations} reached",
@@ -165,7 +173,7 @@ async def main():
 
     orchestrator = RoundRobinOrchestrator(
         agents=[writer, critic],
-        termination=(TextMentionTermination("DONE") & MaxMessageTermination(4)),
+        termination=(TextMentionTermination("DONE") | MaxMessageTermination(4)),
         max_iterations=50
     )
     async for event in orchestrator.run_stream(task="Write a short article about the benefits of local AI"):
