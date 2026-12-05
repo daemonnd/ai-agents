@@ -31,6 +31,7 @@ class Message(BaseModel):
                     {
                         "role": "assistant",
                         "content": message.content or None,
+                        "name": message.source
                     }
                 )
                 if message.tool_calls:
