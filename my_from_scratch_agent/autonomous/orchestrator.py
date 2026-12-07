@@ -18,10 +18,11 @@ from my_from_scratch_agent.autonomous.termination import (
 )
 from my_from_scratch_agent.cancellation import CancellationToken
 from my_from_scratch_agent.chat_completion_client import (
+    BaseChatCompletionClient,
     OllamaChatCompletionClient,
 )
 from my_from_scratch_agent.context import AgentContext
-from my_from_scratch_agent.messages import Message, SystemMessage
+from my_from_scratch_agent.messages import Message, SystemMessage, UserMessage
 
 logger = logging.getLogger(__name__)
 
@@ -84,14 +85,14 @@ class BaseOrchestrator(ABC):
         new_messages: list[Message] = []
         stop_message: StopMessage | None = None
         while self.iterations_passed < self.max_iterations:
-            logger.info(f"Starting iteration {self.iterations_passed + 1} of {self.max_iterations}")
+            print(f"Starting iteration {self.iterations_passed + 1} of {self.max_iterations}")
             next_agent = await self.select_next_agent(new_messages, next_agent) # new_messages are the messages from the last iteration
             new_messages.clear()
             if not next_agent:
                 raise NoNextAgentError("There is no next agent, because select_next_agent returned None")
-            logger.debug(f"Selected next agent: {next_agent.name}")
+            print(f"Selected next agent: {next_agent.name}")
             context: list[Message] = await self.prepare_context_for_agent(context)
-            logger.debug("Prepared context for next agent, executing it.")
+            print("Prepared context for next agent, executing it.")
             async for message in self.execute_agent(next_agent, context):
                 new_messages.append(message)
                 yield message
@@ -101,7 +102,7 @@ class BaseOrchestrator(ABC):
             stop_message = self.termination.check(new_messages)
             await self.update_shared_state(context)
             if stop_message:
-                logger.info("Termination condition met, interrupting the loop")
+                print("Termination condition met, interrupting the loop")
                 break
 
         yield AgentResponse(
@@ -145,10 +146,93 @@ class RoundRobinOrchestrator(BaseOrchestrator):
     async def update_shared_state(self, context) -> None:
         pass
 
+class NextAgentSelection(BaseModel):
+    name: str = Field(description="The next agent's name")
+    reasoning: str = Field(description="Why this agent got selected")
+    confidence: float = Field(ge=0.0, le=1.0, description="The selection confidence. 0.0: not confident at all, 1.0: very confident")
+class AIOrchestrator(BaseOrchestrator):
+    def __init__(self, agents: list[BaseAgent], termination: BaseTermination, llm_client: BaseChatCompletionClient, max_iterations: int = 50, ) -> None:
+        super().__init__(agents, termination, max_iterations)
+        self.llm_client = llm_client
+    async def prepare_context_for_agent(self, context: list[Message]) -> list[Message]:
+        context = context.copy()
+        to_remove: list[Message] = []
+        for message in context:
+            if isinstance(message, SystemMessage) and message.source == "orchestrator":
+                to_remove.append(message)
+        for message in to_remove:
+            context.remove(message)
+        context.insert(0, SystemMessage(content="Team progress so far:", source="orchestrator"))
+        context.append(SystemMessage(content="Now it is your turn", source="orchestrator"))
+        return context
+    async def update_shared_state(self, context: list[Message]) -> None:
+        pass
+    async def select_next_agent(self, previous_result: list[Message] | None, previous_agent: BaseAgent | None) -> BaseAgent:
+        selection_prompt = f"""You are coordinating a team of AI agents working collaboratively on a task.
+
+Available agents and their capabilities:
+{self.get_capabilities_summary()}
+
+Recent conversation history:
+above
+
+Based on the conversation context and each agent's specific capabilities, choose which agent should respond next to move the conversation or task forward. Consider:
+- What type of response is needed right now?
+- Which agent's skills/tools best match the current need?
+- Natural flow of the conversation
+- Avoiding repetitive selections unless justified
+
+Select the most appropriate agent and explain your reasoning. Your reason should be a single clean and clear line."""
+        if previous_result:
+            previous_result = previous_result.copy()
+        else:
+            previous_result = []
+        previous_result.append(UserMessage(source="orchestrator", content=selection_prompt))
+
+        formatted_messages = [
+            m.model_copy(update={"content": m.content[:100]})
+            if getattr(m, "content", None)
+            else m
+            for m in previous_result
+        ]
+        print(f"context for agent selection: {formatted_messages}")
+        response = await self.llm_client.create(
+            messages=previous_result,
+            cancellation_token=CancellationToken(),
+            tools=[],
+            output_format=NextAgentSelection,
+        )
+
+        if response.response_message is None:
+            raise ValueError("LLM returned no content to parse into NextAgentSelection.")
+
+        result: NextAgentSelection = NextAgentSelection.model_validate_json(
+            response.response_message
+        )
+
+        print(f"Selected next agent: {result}")
+        return self.get_agent_by_name(result.name)
+    def get_agent_by_name(self, name: str) -> BaseAgent:
+        for agent in self.agents:
+            if agent.name == name:
+                return agent
+        raise AgentNotFoundError(f"No Agent named '{name}'")
+    def get_capabilities_summary(self) -> str:
+        capabilities_summary: str = ""
+        for agent in self.agents:
+            capabilities_summary += f"\n- {agent.name}: {agent.description}"
+            if agent.available_tools:
+                capabilities_summary += "   Available Tools to that agent:"
+                for tool in agent.available_tools:
+                    capabilities_summary += f"  - {tool.name}: {tool.description}"
+        return capabilities_summary
+
+
 async def main():
     chat_completion_client = OllamaChatCompletionClient()
     writer = BasicAgent(
         model=chat_completion_client,
+        description="Writer of articles",
         name="writer",
         cancellation_token=CancellationToken(),
         instructions="You are a professional writer of short articles",
@@ -158,11 +242,13 @@ async def main():
     critic = BasicAgent(
         model=chat_completion_client,
         name="critic",
+        description="critic of articles",
         cancellation_token=CancellationToken(),
         instructions=("You are a professional critic of short articles. "
         "If the written article from the writer is good enough, make sure to mention 'DONE', which will terminate the process "
-        #"Make sure to only use 'DONE' if the article is really good enough. The first time you review the article you should give constructive "
-        #"feedback instead of replying with 'DONE' immediately. "
+        "Make sure to only use 'DONE' if the article is really good enough. The first time you review the article you should give constructive "
+        "feedback instead of replying with 'DONE' immediately. Do NOT reply with 'DONE' on the first iteration. "
+        "DO NOT REPLY WITH 'DONE' ANYWHERE ON YOUR FIRST MESSAGE"
         "IMPORTANT: \n To know when this agent loop is done, the orchestrator will check for the word 'DONE' in your response. so do NOT use 'DONE' if the article is not good enough. "
         "For example, 'your article is not DONE' is something that will trigger the mechanism that the article is done."
 
@@ -170,14 +256,31 @@ async def main():
         available_tools=[],
         context=AgentContext()
     )
+    researcher = BasicAgent(
+        model=chat_completion_client,
+        name="researcher",
+        description="researcher for searching infos and arguments for the articles",
+        available_tools=[],
+        instructions=("You are a professional researcher for articles. You research the information that the article should actually contain "
+        "Make sure that you structure yourself in bullet points so that the writer can easily distinguish the facts "
+        "Also include (if it matches the user request), pros and cons of the topic in question "
+        "IMPORTANT: do NOT write the article, only output the facts and arguments the writer will need to write it afterwards"
+                      )
+    )
 
-    orchestrator = RoundRobinOrchestrator(
-        agents=[writer, critic],
-        termination=(TextMentionTermination("DONE") | MaxMessageTermination(4)),
-        max_iterations=50
+    orchestrator = AIOrchestrator(
+        agents=[researcher, writer, critic],
+        termination=(TextMentionTermination("DONE") | MaxMessageTermination(6)),
+        max_iterations=50,
+        llm_client=OllamaChatCompletionClient()
     )
     async for event in orchestrator.run_stream(task="Write a short article about the benefits of local AI"):
-        print(event)
+        formatted_event = (
+            event.model_copy(update={"content": event.content[:100]})
+            if getattr(event, "content", None)
+            else event
+        )
+        print(f"event: {formatted_event}")
         print()
 
 if __name__ == "__main__":

@@ -39,12 +39,14 @@ class BaseAgent(ABC):
         model: BaseChatCompletionClient,
         available_tools: list[Tool],
         instructions: str,
+        description: str,
         context: AgentContext | None = None,
         cancellation_token: CancellationToken | None = None,
         memory: BaseMemory | None = None,
     ) -> None:
         super().__init__()
         self.name = name
+        self.description = description
         self.instructions = instructions
         self.memory: BaseMemory = memory or ListMemory()
         self.model = model
@@ -96,16 +98,26 @@ SYSTEM_PROMPT = "You are a helpful assistant. Use tools when appropriate."
 
 class BasicAgent(BaseAgent):
     def __init__(
-            self,
-            name: str, 
-            model: BaseChatCompletionClient, 
-            available_tools: list[Tool], 
-            instructions: str, 
-            context: AgentContext | None = None, 
-            cancellation_token: CancellationToken | None = None, 
-            memory: BaseMemory | None = None
-        ) -> None:
-        super().__init__(name, model, available_tools, instructions, context, cancellation_token, memory)
+        self, 
+        name: str, 
+        model: BaseChatCompletionClient, 
+        available_tools: list[Tool], 
+        instructions: str, 
+        description: str, 
+        context: AgentContext | None = None, 
+        cancellation_token: CancellationToken | None = None, 
+        memory: BaseMemory | None = None
+    ) -> None:
+        super().__init__(
+            name, 
+            model, 
+            available_tools, 
+            instructions, 
+            description, 
+            context, 
+            cancellation_token, 
+            memory
+        )
 
 
     async def _prepare_llm_messages(self, task_messages: list[Message]) -> AgentContext:
@@ -229,7 +241,8 @@ class BasicAgent(BaseAgent):
         async for chunk in response_stream:
             response_chunks.append(chunk)
             if chunk.response_chunk is not None:
-                print(chunk.response_chunk, end="")
+                #print(chunk.response_chunk, end="")
+                pass
             if chunk.tool_call is not None:
                 print(
                     f"\n TOOL CALL: {chunk.tool_call.name} with arguemnts: {chunk.tool_call.arguments} \n"
@@ -265,7 +278,15 @@ class BasicAgent(BaseAgent):
         current_context: AgentContext = await self._prepare_llm_messages(
             task_messages=Message.to_message_list(task)
         )
-        print(f"Current context: {current_context}")
+        formatted_messages = [
+            m.model_copy(update={"content": m.content[:100]})
+            if getattr(m, "content", None)
+            else m
+            for m in current_context.messages
+        ]
+
+        print(f"Current context: {formatted_messages}")
+
         empty_response_amount = 0
         try:
             while True:

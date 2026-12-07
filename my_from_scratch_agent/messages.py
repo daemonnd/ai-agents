@@ -25,7 +25,7 @@ class Message(BaseModel):
             if isinstance(message, SystemMessage):
                 result.append({"role": "system", "content": message.content})
             elif isinstance(message, UserMessage):
-                result.append({"role": "user", "content": message.content})
+                result.append({"role": "user", "name": message.source, "content": message.content})
             elif isinstance(message, AssistantMessage):
                 result.append(
                     {
