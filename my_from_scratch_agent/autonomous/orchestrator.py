@@ -23,10 +23,8 @@ from my_from_scratch_agent.chat_completion_client import (
 )
 from my_from_scratch_agent.context import AgentContext
 from my_from_scratch_agent.messages import (
-    AssistantMessage,
     Message,
     SystemMessage,
-    ToolMessage,
     UserMessage,
 )
 
@@ -70,11 +68,19 @@ class BaseOrchestrator(ABC):
     async def select_next_agent(self, task: list[Message], previous_messages_summary: list[Message] | None, last_result: list[Message] | None, previous_agent: BaseAgent | None) -> BaseAgent:
         pass
     @abstractmethod
-    async def prepare_context_for_agent(self, context: list[Message]) -> list[Message]:
-        pass
+    async def prepare_context_for_agent(self, shared_context: list[Message]) -> list[Message]:
+        """
+        Prepares the context with that the next agent will be executed with.
+        It receives a copy of the `shared_context` attribute as input and returns the context that the next agent should run with.
+        """
+
     @abstractmethod
-    async def update_shared_state(self, context: list[Message]) -> None:
-        """Update the shared state of the orchestrator. For updating the shared context, use the attribute shared_context"""
+    async def update_shared_state(self, new_messages: list[Message]) -> None:
+        """
+        Update the shared state of the orchestrator. For updating the shared context, use the attribute shared_context
+        The `new_messages` contains the response messages from the executed agent, without any agent-specific messages
+        `shared_context` gets appended to each agent's context that get executed (from `agents`)
+        """
 
     def get_previous_events_summary_for_selection(self, context: list[Message]) -> list[Message]:
         """
@@ -87,14 +93,37 @@ class BaseOrchestrator(ABC):
         self.termination.reset()
         self.iterations_passed = 0
 
-    async def execute_agent(self, agent: BaseAgent, messages: list[Message]) -> AsyncGenerator[Message]:
-        async for message in agent.run_stream(messages):
+    async def execute_agent(self, agent: BaseAgent, messages: list[Message], user_task: str | None) -> AsyncGenerator[Message]:
+        async for message in agent.run_stream(messages, user_task=user_task):
             yield message
 
+    def extract_user_task(
+        self,
+        task: str | Message | list[Message],
+    ) -> str | None:
+        if isinstance(task, str):
+            return task
+
+        if isinstance(task, UserMessage):
+            return task.content
+
+        if isinstance(task, Message):
+            return None
+
+        if isinstance(task, list):
+            for message in reversed(task): # use the latest UserMessage if there is multiple, 
+                #this method gets executed in the beginning so there will be no UserMessages from the orchestrator
+                if isinstance(message, UserMessage):
+                    return message.content
+
+            return None
+
+        raise TypeError(f"Unsupported task type: {type(task).__name__}")
     async def run_stream(self, task: str | Message | list[Message]) -> AsyncGenerator[Message | AgentResponse]:
+        user_task = self.extract_user_task(task)
         start_time: float = time.perf_counter()
         task = Message.to_message_list(task)
-        context = task.copy()
+        self.shared_context = task.copy()
         next_agent: BaseAgent | None = None
         new_messages: list[Message] = []
         stop_message: StopMessage | None = None
@@ -110,13 +139,13 @@ class BaseOrchestrator(ABC):
             if not next_agent:
                 raise NoNextAgentError("There is no next agent, because select_next_agent returned None")
             print(f"Selected next agent: {next_agent.name}")
-            agent_context: list[Message] = await self.prepare_context_for_agent(self.shared_context)
+            agent_context: list[Message] = await self.prepare_context_for_agent(self.shared_context.copy())
             print("Prepared context for next agent, executing it.")
-            async for message in self.execute_agent(next_agent, agent_context):
+            async for message in self.execute_agent(next_agent, agent_context, user_task=user_task):
                 new_messages.append(message)
                 yield message
 
-            await self.update_shared_state(context)
+            await self.update_shared_state(new_messages)
             self.iterations_passed += 1
             stop_message = self.termination.check(new_messages)
             if stop_message:
@@ -124,7 +153,7 @@ class BaseOrchestrator(ABC):
                 break
 
         yield AgentResponse(
-            messages=context,
+            messages=self.shared_context,
             usage=AgentUsage(duration=time.perf_counter() - start_time, llm_calls=0, tokens_input=0, tokens_output=0),
             source=next_agent.name if next_agent else "Unknown",
             stop_message=stop_message or StopMessage(
@@ -150,8 +179,8 @@ class RoundRobinOrchestrator(BaseOrchestrator):
                     the_next_one = True
         return self.agents[0]
 
-    async def prepare_context_for_agent(self, context: list[Message]) -> list[Message]:
-        context = context.copy()
+    async def prepare_context_for_agent(self, shared_context: list[Message]) -> list[Message]:
+        context = shared_context
         to_remove: list[Message] = []
         for message in context:
             if isinstance(message, SystemMessage) and message.source == "orchestrator":
@@ -161,85 +190,84 @@ class RoundRobinOrchestrator(BaseOrchestrator):
         context.insert(0, SystemMessage(content="Team progress so far:", source="orchestrator"))
         context.append(SystemMessage(content="Now it is your turn", source="orchestrator"))
         return context
-    async def update_shared_state(self, context) -> None:
-        pass
+    async def update_shared_state(self, new_messages) -> None:
+        self.shared_context.extend(new_messages)
 
 class NextAgentSelection(BaseModel):
     name: str = Field(description="The next agent's name")
     reasoning: str = Field(description="Why this agent got selected")
     confidence: float = Field(ge=0.0, le=1.0, description="The selection confidence. 0.0: not confident at all, 1.0: very confident")
+
+
 class AIOrchestrator(BaseOrchestrator):
+    """
+    AI-driven Orchestrator class
+    It uses the model from `llm_client` to intelligently and dynamically select the next model
+    in order to complete the task.
+
+    Known issue:
+    it is not fully clear what happened, but there is a problem with the selection or agent execution mechanism.
+    With qwen3.5:9b/mimov2.9:9b, the selection was always pretty much correct.
+    When switching to qwen3.5:4b, the selection was researcher -> critic which does not make real sense because:
+    - the critic is there for reviewing the article, not the research
+    - the researcher's output was article-like or was an article which led to the selector to choose the critic to review the "article"
+    it is not clear why or which one of these 2 happened.
+    """
     def __init__(self, agents: list[BaseAgent], termination: BaseTermination, llm_client: BaseChatCompletionClient, max_iterations: int = 50, ) -> None:
         super().__init__(agents, termination, max_iterations)
         self.llm_client = llm_client
-    async def prepare_context_for_agent(self, context: list[Message]) -> list[Message]:
-        context = context.copy()
-        to_remove: list[Message] = []
-        for message in context:
-            if isinstance(message, SystemMessage) and message.source == "orchestrator":
-                to_remove.append(message)
-        for message in to_remove:
-            context.remove(message)
+        self._test_selection_index = 0
+    async def prepare_context_for_agent(self, shared_context: list[Message]) -> list[Message]:
+        context = shared_context
         context.insert(0, SystemMessage(content="Team progress so far:", source="orchestrator"))
         context.append(SystemMessage(content="Now it is your turn", source="orchestrator"))
         return context
-    async def update_shared_state(self, context: list[Message]) -> None:
-        pass
+    async def update_shared_state(self, new_messages: list[Message]) -> None:
+        self.shared_context.extend(new_messages)
     def get_previous_events_summary_for_selection(self, context: list[Message]) -> list[Message]:
-        formatted_messages = [
-            m.model_copy(update={"content": f"{m.content[:100]}... "})
-            if isinstance(m, AssistantMessage)
-            else m
-            for m in context 
-        ]
-        return formatted_messages
+        #formatted_messages = [
+            #m.model_copy(update={"content": f"{m.content[:100]}... "})
+            #if isinstance(m, AssistantMessage)
+            #else m
+            #for m in context 
+        #]
+        #return formatted_messages
+        return context.copy()
         
+
     def format_next_agent_selection(
         self,
-        task: list[Message],
+        conversation_history: list[Message],
         selection_prompt: str,
-        previous_message_summary: list[Message] | None,
-        last_result: list[Message] | None,
     ) -> list[Message]:
-        messages = [
-            *(task or []),
-            *(previous_message_summary or []),
-            *(last_result or []),
-            UserMessage(source="orchestrator", content=selection_prompt),
+        return [
+            *conversation_history,
+            UserMessage(
+                source="orchestrator",
+                content=selection_prompt,
+            ),
         ]
 
-        unique_messages = []
-        seen = set()
+    async def sselect_next_agent(
+        self,
+        task,
+        previous_messages_summary,
+        last_result,
+        previous_agent,
+    ) -> BaseAgent:
 
-        for message in messages:
-            if isinstance(message, ToolMessage):
-                key = (
-                    ToolMessage,
-                    message.source,
-                    message.tool_name,
-                    message.tool_call_id,
-                    message.result,
-                    message.success,
-                )
-            elif isinstance(message, AssistantMessage):
-                key = (
-                    AssistantMessage,
-                    message.source,
-                    message.content,
-                    tuple(message.tool_calls),
-                )
-            else:
-                key = (
-                    type(message),
-                    message.source,
-                    message.content,
-                )
+        sequence = ["researcher", "writer", "researcher"]
 
-            if key not in seen:
-                seen.add(key)
-                unique_messages.append(message)
+        if self._test_selection_index >= len(sequence):
+            raise RuntimeError("Test selection sequence exhausted")
 
-        return unique_messages
+        agent_name = sequence[self._test_selection_index]
+        self._test_selection_index += 1
+
+        print(f"[TEST SELECTOR] Selecting: {agent_name}")
+
+        return self.get_agent_by_name(agent_name)
+
     async def select_next_agent(
             self, 
             task: list[Message], 
@@ -264,10 +292,8 @@ Based on the conversation context and each agent's specific capabilities, choose
 Select the most appropriate agent and explain your reasoning. Your reason should be a single clean and clear line."""
 
         next_agent_selection_context = self.format_next_agent_selection(
-            task=task,
             selection_prompt=selection_prompt,
-            previous_message_summary=previous_messages_summary,
-            last_result=last_result
+            conversation_history=self.shared_context
         )
         debug_messages = [
             m.model_copy(update={"content": m.content[:100]})
@@ -284,8 +310,9 @@ Select the most appropriate agent and explain your reasoning. Your reason should
             output_format=NextAgentSelection,
         )
 
-        if response.response_message is None:
+        if not response.response_message:
             raise ValueError("LLM returned no content to parse into NextAgentSelection.")
+        
 
         result: NextAgentSelection = NextAgentSelection.model_validate_json(
             response.response_message
@@ -310,7 +337,7 @@ Select the most appropriate agent and explain your reasoning. Your reason should
 
 
 async def main():
-    chat_completion_client = OllamaChatCompletionClient()
+    chat_completion_client = OllamaChatCompletionClient(model="qwen3.5:4b")
     writer = BasicAgent(
         model=chat_completion_client,
         description="Writer of articles",
@@ -353,7 +380,7 @@ async def main():
         agents=[researcher, writer, critic],
         termination=(TextMentionTermination("DONE") | MaxMessageTermination(6)),
         max_iterations=50,
-        llm_client=OllamaChatCompletionClient()
+        llm_client=OllamaChatCompletionClient(model="qwen3.5:4b")
     )
     async for event in orchestrator.run_stream(task="Write a short article about the benefits of local AI"):
         formatted_event = (

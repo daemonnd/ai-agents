@@ -20,7 +20,6 @@ from my_from_scratch_agent.messages import (
     Message,
     SystemMessage,
     ToolMessage,
-    UserMessage,
 )
 from my_from_scratch_agent.tools import (
     Tool,
@@ -55,11 +54,11 @@ class BaseAgent(ABC):
         self.cancellation_token = cancellation_token or CancellationToken()
 
     @abstractmethod
-    async def run(self, task: str | Message | list[Message]) -> AgentContext:
+    async def run(self, task: str | Message | list[Message], user_task: str) -> AgentContext:
         pass
 
     @abstractmethod
-    async def run_stream(self, task: str | Message | list[Message]) -> AsyncGenerator[Message]:
+    async def run_stream(self, task: str | Message | list[Message], user_task: str | None) -> AsyncGenerator[Message]:
         pass
 
     async def _execute_tool_call(self, called_tool: ToolCall) -> ToolMessage:
@@ -120,31 +119,31 @@ class BasicAgent(BaseAgent):
         )
 
 
-    async def _prepare_llm_messages(self, task_messages: list[Message]) -> AgentContext:
+    async def _prepare_llm_messages(self, task_messages: list[Message], user_task: str | None) -> AgentContext:
         """
-        Prepare context with memory and conversation history integration
+        Prepare context with long-term memory and the task messages
         Parameters:
             task_messages: `list[Message]` the task messages. They come from the user directly so it it not AgentContext yet
         """
         system_content = self.instructions
-        self.context.append_multiple_messages(messages=task_messages)
-        if isinstance(task_messages[-1], UserMessage):
+        context_for_next_execution: AgentContext = AgentContext(messages=[])
+        context_for_next_execution.append_multiple_messages(messages=task_messages)
+        if user_task:
             context: list[str] = await self.memory.query(
-                query=task_messages[-1].content
+                query=user_task
             )
+            print("tried executing long term memory retrieval")
             if context:
                 system_content += f"\n\nRelevant context:\n{'\n'.join(context)}"
         return AgentContext(
             messages=[
                 SystemMessage(content=system_content),
-                *self.context.messages,
+                *context_for_next_execution.messages
             ]
         )
 
     async def run(self, task: str | Message | list[Message]) -> AgentContext:
-        current_context = await self._prepare_llm_messages(
-            task_messages=Message.to_message_list(task)
-        )
+        current_context = await self._prepare_llm_messages(Message.to_message_list(task))
 
         print(f"[red]Task: {task}[/red]")
 
@@ -274,19 +273,26 @@ class BasicAgent(BaseAgent):
 
         return streaming_task.result()
 
-    async def run_stream(self, task: str | Message | list[Message]) -> AsyncGenerator[Message]:
-        current_context: AgentContext = await self._prepare_llm_messages(
-            task_messages=Message.to_message_list(task)
-        )
+    async def run_stream(self, task: str | Message | list[Message], user_task: Message) -> AsyncGenerator[Message]:
+        """
+        Runs the agent with with task as context (the `instructions` will be at the very beginning of what the agent receives.)
+        the `user_task` refers to the task from the user to the agent, which is used for RAG / long-term memory retrieval
+        """
+        current_context = await self._prepare_llm_messages(Message.to_message_list(task), user_task=user_task)
         formatted_messages = [
             m.model_copy(update={"content": m.content[:100]})
             if getattr(m, "content", None)
             else m
             for m in current_context.messages
         ]
-
         print(f"Current context: {formatted_messages}")
 
+        formatted_messages = [
+            m.model_copy(update={"content": m.content[:100]})
+            if getattr(m, "content", None)
+            else m
+            for m in self.context.messages
+        ]
         empty_response_amount = 0
         try:
             while True:
