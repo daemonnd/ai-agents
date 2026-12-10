@@ -207,7 +207,7 @@ class AIOrchestrator(BaseOrchestrator):
 
     Known issue:
     it is not fully clear what happened, but there is a problem with the selection or agent execution mechanism.
-    With qwen3.5:9b/mimov2.9:9b, the selection was always pretty much correct.
+    With qwen3.5:9b/mimo-v2.9:9b, the selection was always pretty much correct.
     When switching to qwen3.5:4b, the selection was researcher -> critic which does not make real sense because:
     - the critic is there for reviewing the article, not the research
     - the researcher's output was article-like or was an article which led to the selector to choose the critic to review the "article"
@@ -247,27 +247,6 @@ class AIOrchestrator(BaseOrchestrator):
                 content=selection_prompt,
             ),
         ]
-
-    async def sselect_next_agent(
-        self,
-        task,
-        previous_messages_summary,
-        last_result,
-        previous_agent,
-    ) -> BaseAgent:
-
-        sequence = ["researcher", "writer", "researcher"]
-
-        if self._test_selection_index >= len(sequence):
-            raise RuntimeError("Test selection sequence exhausted")
-
-        agent_name = sequence[self._test_selection_index]
-        self._test_selection_index += 1
-
-        print(f"[TEST SELECTOR] Selecting: {agent_name}")
-
-        return self.get_agent_by_name(agent_name)
-
     async def select_next_agent(
             self, 
             task: list[Message], 
