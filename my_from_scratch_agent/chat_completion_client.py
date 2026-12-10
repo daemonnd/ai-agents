@@ -5,11 +5,13 @@ from asyncio import Task
 from collections.abc import AsyncGenerator
 from typing import Any, cast
 
-from openai import AsyncOpenAI
+from openai import NOT_GIVEN, AsyncOpenAI, NotGiven
+from openai.lib._parsing._completions import type_to_response_format_param
 from openai.types.chat import (
     ChatCompletionStreamOptionsParam,
     ChatCompletionToolParam,
 )
+from openai.types.shared_params import ResponseFormatJSONSchema
 from pydantic import BaseModel
 from rich import print
 
@@ -54,6 +56,7 @@ class BaseChatCompletionClient(ABC):
         messages: list[Message],
         tools: list[Tool],
         cancellation_token: CancellationToken,
+        output_format: type[BaseModel] | None,
         model_parameters: dict[str, Any] = {},
     ) -> ChatCompletionResponse:
         pass
@@ -79,7 +82,7 @@ class BaseChatCompletionClient(ABC):
 class OllamaChatCompletionClient(BaseChatCompletionClient):
     def __init__(
         self,
-        model: str = "qwen3.5:9b",
+        model: str = "mimo-v2.6-9b-16k",
         base_url: str = "http://localhost:11434/v1",
         api_key: str = "api_key",
     ) -> None:
@@ -87,12 +90,21 @@ class OllamaChatCompletionClient(BaseChatCompletionClient):
         self.client = AsyncOpenAI(api_key=api_key, base_url=base_url)
         self.model = model
 
+    @staticmethod
+    def to_openai_response_format(
+        output_format: type[BaseModel] | None,
+    ) -> ResponseFormatJSONSchema | NotGiven:
+        if output_format is None:
+            return NOT_GIVEN
+        return type_to_response_format_param(output_format) 
+
     async def create(
         self,
         messages: list[Message],
         tools: list[Tool],
         cancellation_token: CancellationToken,
-        model_parameters: dict[str, Any] = {},
+        output_format: type[BaseModel] | None = None,
+        model_parameters: dict[str, Any] | None = None,
     ) -> ChatCompletionResponse:
         model_params: dict[str, Any] = model_parameters or {}
         open_ai_tools: list[dict] = []
@@ -107,6 +119,7 @@ class OllamaChatCompletionClient(BaseChatCompletionClient):
                 model=self.model,
                 messages=Message.convert_to_openai(messages=messages),
                 tools=tools_param,
+                response_format=OllamaChatCompletionClient.to_openai_response_format(output_format=output_format),
                 **model_params,
             )
         )

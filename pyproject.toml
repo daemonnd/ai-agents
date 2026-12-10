@@ -21,3 +21,8 @@ dev = ["pytest>=9.2.0"]
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["my_from_scratch_agent*"]
+
+[tool.pytest.ini_options]
+# Make the package importable when running `pytest` from a checkout that has
+# not been installed into the environment (e.g. `uv run --no-project pytest`).
+pythonpath = ["."]
