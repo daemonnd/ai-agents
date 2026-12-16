@@ -32,6 +32,7 @@ class ChatCompletionResponse(BaseModel):
     usage: Usage | None
     model: str
     stop_reason: str
+    structured_output: BaseModel | None = None
 
 
 class ChatCompletionResponseChunk(BaseModel):
@@ -99,66 +100,88 @@ class OllamaChatCompletionClient(BaseChatCompletionClient):
         return type_to_response_format_param(output_format) 
 
     async def create(
-        self,
-        messages: list[Message],
-        tools: list[Tool],
-        cancellation_token: CancellationToken,
-        output_format: type[BaseModel] | None = None,
-        model_parameters: dict[str, Any] | None = None,
-    ) -> ChatCompletionResponse:
-        model_params: dict[str, Any] = model_parameters or {}
-        open_ai_tools: list[dict] = []
-        for tool in tools:
-            open_ai_tools.append(tool.convert_to_openai())
-        tools_param: list[ChatCompletionToolParam] = cast(
-            list[ChatCompletionToolParam], open_ai_tools
-        )
-
-        request_task: Task = asyncio.create_task(
-            self.client.chat.completions.create(
-                model=self.model,
-                messages=Message.convert_to_openai(messages=messages),
-                tools=tools_param,
-                response_format=OllamaChatCompletionClient.to_openai_response_format(output_format=output_format),
-                **model_params,
-            )
-        )
-        cancellation_task = asyncio.create_task(
-            cancellation_token.wait_for_cancellation(), name="cancellation-waiter"
-        )
-
-        try:
-            done, pending = await asyncio.wait(
-                [request_task, cancellation_task],
-                return_when=asyncio.FIRST_COMPLETED,
+            self,
+            messages: list[Message],
+            tools: list[Tool],
+            cancellation_token: CancellationToken,
+            output_format: type[BaseModel] | None = None,
+            model_parameters: dict[str, Any] | None = None,
+        ) -> ChatCompletionResponse:
+            model_params: dict[str, Any] = model_parameters or {}
+            open_ai_tools: list[dict] = []
+            for tool in tools:
+                open_ai_tools.append(tool.convert_to_openai())
+            tools_param: list[ChatCompletionToolParam] = cast(
+                list[ChatCompletionToolParam], open_ai_tools
             )
 
-            if cancellation_task in done:
-                request_task.cancel()
-                await asyncio.gather(request_task, return_exceptions=True)
-                cancellation_task.result()  # Propagates OperationCancelled
+            request_task: Task = asyncio.create_task(
+                self.client.chat.completions.create(
+                    model=self.model,
+                    messages=Message.convert_to_openai(messages=messages),
+                    tools=tools_param,
+                    response_format=OllamaChatCompletionClient.to_openai_response_format(output_format=output_format),
+                    **model_params,
+                )
+            )
+            cancellation_task = asyncio.create_task(
+                cancellation_token.wait_for_cancellation(), name="cancellation-waiter"
+            )
 
-            response = request_task.result()
+            try:
+                done, _ = await asyncio.wait(
+                    [request_task, cancellation_task],
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
 
-        finally:
-            if not cancellation_task.done():
-                cancellation_task.cancel()
+                if cancellation_task in done:
+                    request_task.cancel()
+                    await asyncio.gather(request_task, return_exceptions=True)
+                    cancellation_task.result()  # Propagates OperationCancelled
 
-            await asyncio.gather(cancellation_task, return_exceptions=True)
-        return ChatCompletionResponse(
-            response_message=response.choices[0].message.content,
-            model_parameters=model_params,
-            tool_calls=ToolCall.convert_from_openai(
-                openai_tool_calls=response.choices[0].message.tool_calls or [],
-                availible_tools=tools,
-            ),
-            usage=Usage(
-                tokens_input=response.usage.prompt_tokens,
-                tokens_output=response.usage.completion_tokens,
-            ),
-            model=response.model,
-            stop_reason=response.choices[0].finish_reason,
-        )
+                response = request_task.result()
+
+            finally:
+                if not cancellation_task.done():
+                    cancellation_task.cancel()
+
+                await asyncio.gather(cancellation_task, return_exceptions=True)
+
+            if not output_format:
+                return ChatCompletionResponse(
+                    response_message=response.choices[0].message.content,
+                    model_parameters=model_params,
+                    tool_calls=ToolCall.convert_from_openai(
+                        openai_tool_calls=response.choices[0].message.tool_calls or [],
+                        available_tools=tools,
+                    ),
+                    usage=Usage(
+                        tokens_input=response.usage.prompt_tokens,
+                        tokens_output=response.usage.completion_tokens,
+                    ),
+                    model=response.model,
+                    stop_reason=response.choices[0].finish_reason,
+                )
+            else:
+                structured_output = output_format.model_validate_json(
+                    response.choices[0].message.content
+                )
+
+                return ChatCompletionResponse(
+                    response_message=response.choices[0].message.content,
+                    structured_output=structured_output,
+                    model_parameters=model_params,
+                    tool_calls=ToolCall.convert_from_openai(
+                        openai_tool_calls=response.choices[0].message.tool_calls or [],
+                        available_tools=tools,
+                    ),
+                    usage=Usage(
+                        tokens_input=response.usage.prompt_tokens,
+                        tokens_output=response.usage.completion_tokens,
+                    ),
+                    model=response.model,
+                    stop_reason=response.choices[0].finish_reason,
+                )
 
     async def create_stream(
         self,

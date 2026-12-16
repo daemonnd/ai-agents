@@ -1,19 +1,23 @@
 import asyncio
+import json
 import logging
-import time
-from abc import ABC, abstractmethod
 from collections.abc import AsyncGenerator
-from datetime import datetime
+from itertools import chain
+from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 from rich import print
 
 from my_from_scratch_agent import log_config  # noqa: F401
 from my_from_scratch_agent.agent import BaseAgent, BasicAgent
+from my_from_scratch_agent.autonomous.base_orchestrator import (
+    AgentResponse,
+    BaseOrchestrator,
+)
+from my_from_scratch_agent.autonomous.errors import AgentExecutionError, AgentNotFoundError
 from my_from_scratch_agent.autonomous.termination import (
     BaseTermination,
     MaxMessageTermination,
-    StopMessage,
     TextMentionTermination,
 )
 from my_from_scratch_agent.cancellation import CancellationToken
@@ -23,6 +27,7 @@ from my_from_scratch_agent.chat_completion_client import (
 )
 from my_from_scratch_agent.context import AgentContext
 from my_from_scratch_agent.messages import (
+    AssistantMessage,
     Message,
     SystemMessage,
     UserMessage,
@@ -30,142 +35,11 @@ from my_from_scratch_agent.messages import (
 
 logger = logging.getLogger(__name__)
 
-class NoNextAgentError(Exception):
-    def __init__(self, *args):
-        super().__init__(*args)
-class AgentNotFoundError(Exception):
-    def __init__(self, *args):
-        super().__init__(*args)
-
-class AgentUsage(BaseModel):
-    duration: float 
-    llm_calls: int
-    tokens_input: int
-    tokens_output: int
-    tool_calls: int = 0
-    memory_operations: int = 0
-    cost_estimate: float = 0
-
-
-
-class AgentResponse(BaseModel):
-    """class for an agent response"""
-    messages: list[Message] = Field(default_factory=list)
-    usage: AgentUsage = Field(description="The total usage that the agent consumed")
-    source: str = Field(description="The Agent that produced the final response")
-    timestamp: datetime = Field(description="When the agent response finished generating", default_factory=datetime.now)
-    stop_message: StopMessage = Field(description="Why the agent replied and did not continue")
-
-class BaseOrchestrator(ABC):
-    def __init__(self, agents: list[BaseAgent], termination: BaseTermination, max_iterations: int = 50) -> None:
-        super().__init__()
-        self.agents = agents
-        self.termination = termination
-        self.max_iterations = max_iterations
-        self.iterations_passed = 0
-        self.shared_context: list[Message] = []
-    @abstractmethod
-    async def select_next_agent(self, task: list[Message], previous_messages_summary: list[Message] | None, last_result: list[Message] | None, previous_agent: BaseAgent | None) -> BaseAgent:
-        pass
-    @abstractmethod
-    async def prepare_context_for_agent(self, shared_context: list[Message]) -> list[Message]:
-        """
-        Prepares the context with that the next agent will be executed with.
-        It receives a copy of the `shared_context` attribute as input and returns the context that the next agent should run with.
-        """
-
-    @abstractmethod
-    async def update_shared_state(self, new_messages: list[Message]) -> None:
-        """
-        Update the shared state of the orchestrator. For updating the shared context, use the attribute shared_context
-        The `new_messages` contains the response messages from the executed agent, without any agent-specific messages
-        `shared_context` gets appended to each agent's context that get executed (from `agents`)
-        """
-
-    def get_previous_events_summary_for_selection(self, context: list[Message]) -> list[Message]:
-        """
-        Method that gets the full context as Parameter input and returns a summary of them in a list of Messages for the selection of the next agent
-        By default, it will return an empty list
-        Recommended to use if an llm selects the next agent
-        """
-        return []
-    def reset(self):
-        self.termination.reset()
-        self.iterations_passed = 0
-
-    async def execute_agent(self, agent: BaseAgent, messages: list[Message], user_task: str | None) -> AsyncGenerator[Message]:
-        async for message in agent.run_stream(messages, user_task=user_task):
-            yield message
-
-    def extract_user_task(
-        self,
-        task: str | Message | list[Message],
-    ) -> str | None:
-        if isinstance(task, str):
-            return task
-
-        if isinstance(task, UserMessage):
-            return task.content
-
-        if isinstance(task, Message):
-            return None
-
-        if isinstance(task, list):
-            for message in reversed(task): # use the latest UserMessage if there is multiple, 
-                #this method gets executed in the beginning so there will be no UserMessages from the orchestrator
-                if isinstance(message, UserMessage):
-                    return message.content
-
-            return None
-
-        raise TypeError(f"Unsupported task type: {type(task).__name__}")
-    async def run_stream(self, task: str | Message | list[Message]) -> AsyncGenerator[Message | AgentResponse]:
-        user_task = self.extract_user_task(task)
-        start_time: float = time.perf_counter()
-        task = Message.to_message_list(task)
-        self.shared_context = task.copy()
-        next_agent: BaseAgent | None = None
-        new_messages: list[Message] = []
-        stop_message: StopMessage | None = None
-        while self.iterations_passed < self.max_iterations:
-            print(f"Starting iteration {self.iterations_passed + 1} of {self.max_iterations}")
-            next_agent = await self.select_next_agent(
-                task=task, 
-                last_result=new_messages, 
-                previous_agent=next_agent, 
-                previous_messages_summary=self.get_previous_events_summary_for_selection(self.shared_context)
-            ) # new_messages are the messages from the last iteration
-            new_messages.clear()
-            if not next_agent:
-                raise NoNextAgentError("There is no next agent, because select_next_agent returned None")
-            print(f"Selected next agent: {next_agent.name}")
-            agent_context: list[Message] = await self.prepare_context_for_agent(self.shared_context.copy())
-            print("Prepared context for next agent, executing it.")
-            async for message in self.execute_agent(next_agent, agent_context, user_task=user_task):
-                new_messages.append(message)
-                yield message
-
-            await self.update_shared_state(new_messages)
-            self.iterations_passed += 1
-            stop_message = self.termination.check(new_messages)
-            if stop_message:
-                print("Termination condition met, interrupting the loop")
-                break
-
-        yield AgentResponse(
-            messages=self.shared_context,
-            usage=AgentUsage(duration=time.perf_counter() - start_time, llm_calls=0, tokens_input=0, tokens_output=0),
-            source=next_agent.name if next_agent else "Unknown",
-            stop_message=stop_message or StopMessage(
-                reason=f"Max iteration amount of {self.max_iterations} reached",
-                source="MaxIterationsReached"
-            )
-        )
 
 class RoundRobinOrchestrator(BaseOrchestrator):
     def __init__(self, agents: list[BaseAgent], termination: BaseTermination, max_iterations: int = 50) -> None:
         super().__init__(agents, termination, max_iterations)
-    async def select_next_agent(self, task: list[Message], previous_messages_summary: list[Message] | None, last_result: list[Message] | None, previous_agent: BaseAgent | None) -> BaseAgent:
+    async def select_next_agent(self, task: list[Message], previous_messages_summary: list[Message] | None, last_result: dict[str, list[Message]] | None, previous_agent: BaseAgent | None) -> BaseAgent:
         the_next_one: bool = False
         if not previous_agent:
             return self.agents[0]
@@ -190,8 +64,8 @@ class RoundRobinOrchestrator(BaseOrchestrator):
         context.insert(0, SystemMessage(content="Team progress so far:", source="orchestrator"))
         context.append(SystemMessage(content="Now it is your turn", source="orchestrator"))
         return context
-    async def update_shared_state(self, new_messages) -> None:
-        self.shared_context.extend(new_messages)
+    async def update_shared_state(self, new_messages: dict[str, list[Message]], last_agent_context: list[Message]) -> None:
+        self.shared_context.extend(new_messages.values())
 
 class NextAgentSelection(BaseModel):
     name: str = Field(description="The next agent's name")
@@ -222,8 +96,9 @@ class AIOrchestrator(BaseOrchestrator):
         context.insert(0, SystemMessage(content="Team progress so far:", source="orchestrator"))
         context.append(SystemMessage(content="Now it is your turn", source="orchestrator"))
         return context
-    async def update_shared_state(self, new_messages: list[Message]) -> None:
-        self.shared_context.extend(new_messages)
+    async def update_shared_state(self, new_messages: dict[str, list[Message]], last_agent_context: list[Message]) -> None:
+        print(f"len of new messages in update_shared_state: {len(new_messages)}")
+        self.shared_context.extend(new_messages.values())
     def get_previous_events_summary_for_selection(self, context: list[Message]) -> list[Message]:
         #formatted_messages = [
             #m.model_copy(update={"content": f"{m.content[:100]}... "})
@@ -251,7 +126,7 @@ class AIOrchestrator(BaseOrchestrator):
             self, 
             task: list[Message], 
             previous_messages_summary: list[Message] | None, 
-            last_result: list[Message] | None, 
+            last_result: dict[str, list[Message]] | None, 
             previous_agent: BaseAgent | None
         ) -> BaseAgent:
         selection_prompt = f"""You are coordinating a team of AI agents working collaboratively on a task.
@@ -299,24 +174,295 @@ Select the most appropriate agent and explain your reasoning. Your reason should
 
         print(f"Selected next agent: {result}")
         return self.get_agent_by_name(result.name)
-    def get_agent_by_name(self, name: str) -> BaseAgent:
-        for agent in self.agents:
-            if agent.name == name:
-                return agent
-        raise AgentNotFoundError(f"No Agent named '{name}'")
-    def get_capabilities_summary(self) -> str:
-        capabilities_summary: str = ""
-        for agent in self.agents:
-            capabilities_summary += f"\n- {agent.name}: {agent.description}"
-            if agent.available_tools:
-                capabilities_summary += "   Available Tools to that agent:"
-                for tool in agent.available_tools:
-                    capabilities_summary += f"  - {tool.name}: {tool.description}"
-        return capabilities_summary
 
+class ExecutionStep(BaseModel):
+    task: str = Field(description="The task the agent gets")
+    agent: str = Field(description="The name of the agent that gets the task")
+    reasoning: str = Field(description="Why that agent was chosen for that task")
+    confidence_score: float = Field(ge=0, le=1, description="The confidence in that decision")
+
+class ExecutionPlan(BaseModel):
+    steps: list[ExecutionStep] = Field(description="Ordered list of the steps to be executed")
+
+class StepProgressEvaluation(BaseModel):
+    step_completed: bool = Field(description="Whether the step execution is successful")
+    failure_reason: str = Field(description="If the step failed, why that is the case")
+    confidence_score: float = Field(description="Confidence in the decision")
+    suggested_improvements: list[str] = Field(description="List of suggested improvements for the next attempt")
+
+
+class PlanBasedOrchestrator(BaseOrchestrator):
+    def __init__(self, agents: list[BaseAgent], termination: BaseTermination, llm_client: BaseChatCompletionClient, max_iterations: int = 50, max_retries: int = 3) -> None:
+        super().__init__(agents, termination, max_iterations)
+
+        class ExecutionState(BaseModel):
+            """
+            Parameters:
+                last_to_current_agent_indices: list holds the already processed agent steps and the last one on the list is the step index that should be executed right now / is currently getting executed
+                run_type:  `execution`, when the next agent should execute the task, `correction` when the next agent already executed the task, but it wasn't successful
+                last_step_progress_evaluation: StepProgressEvaluation contains feedback, failure reasons and suggested improvements if the `run_type` is `correction`
+                correction_conversation_histories:  all of the conversation histories of the agents that failed on the first tried and may need multiple iterations to complete
+            """
+            last_to_current_agent_indices: list[int] = Field(default_factory=list)
+            run_type: Literal["execution", "correction"] | None = None
+            step_progress_evaluations: dict[int, list[StepProgressEvaluation]] = Field(default_factory=dict)
+            correction_conversation_histories: dict[int, list[Message]] = Field(default_factory=dict)
+
+
+        self.max_retries = max_retries
+        self.llm_client = llm_client
+        self.first_run: bool = True
+        self.execution_state: ExecutionState = ExecutionState()
+
+
+
+    async def generate_execution_plan(self) -> ExecutionPlan:
+        user_task = self.extract_user_task(self.task)
+        messages = []
+        if user_task:
+            messages.append(UserMessage(
+                content=f"""
+Act as a professional planner.
+
+This is the task from the user: {user_task}
+
+Your task is to split that task into several subtasks, that the other agents can do.
+
+The available Agents and their capabilities: 
+{self.get_capabilities_summary()}
+
+Make sure to provide a concise and clear task for each agent, and explain briefly why you made that decision.
+
+If the task only takes 2 or 3 steps, that is fine.
+"""
+            ))
+        else:
+            messages = Message.to_message_list(self.task)
+            messages.append(UserMessage(
+                content=f"""
+Act as a professional planner.
+
+The task from the user should be in the previous conversation history.
+
+Your task is to split that task into several subtasks, that the other agents can do.
+
+The available Agents and their capabilities: 
+{self.get_capabilities_summary()}
+
+Make sure to provide a concise and clear task for each agent, and explain briefly why you made that decision.
+
+If the task only takes 2 or 3 steps, that is fine.
+"""
+            ))
+        
+
+        for i in range(self.max_retries):
+            print(f"Starting execution plan generation attempt {i+1} of {self.max_retries}...")
+            try:
+                response = await self.llm_client.create(
+                    messages=messages,
+                    tools=[],
+                    cancellation_token=CancellationToken(),
+                    output_format=ExecutionPlan
+                )
+                if response.structured_output:
+                    execution_plan = response.structured_output
+                else:
+                    raise ValueError(f"There is not structured output generated even though an ExecutionPlan has been provided: {response}")
+            except (ValidationError, json.JSONDecodeError) as e:
+                messages.append(UserMessage(source="orchestrator", content=f"""
+The Generated Model is not correct, please make it correctly this time
+{e!s}
+"""))
+            else:
+                return execution_plan
+        raise AgentExecutionError(f"Failed to generate execution plan, max retries {self.max_retries} exhausted, messages: {messages}")
+
+
+    async def validate_result(
+            self, 
+            agent_name: str, 
+            agent_task: str, 
+            agent_result: str, 
+        ) -> StepProgressEvaluation:
+        """
+        Method to validate the result that an agent produced
+        Parameters:
+            agent_name: str the name of the agent that did the work that should be validated
+            agent_task: str the task the agent got assigned during execution plan generation
+        Returns:
+            StepProgressEvaluation containing success, feedback, improvements
+
+        """
+        messages = self.execution_state.correction_conversation_histories[self.execution_state.last_to_current_agent_indices[-1]]
+        user_task = self.extract_user_task(self.task)
+        if user_task:
+            review_prompt = UserMessage(
+                    source="orchestrator",
+                    content=f"""
+You are a professional reviewer of the following task.
+
+That is the user task (what the user wants): 
+{user_task}
+
+That is the task the agent '{agent_name}' got: 
+{agent_task}
+
+That is the result that that agent produced:
+{agent_result}
+
+Check the agent's task against its result strictly, only choose that the task is completed if that is truly the case.
+
+If the the task did not complete successfully, make sure to be clear and concise about why it is not completed yet 
+and what could be improved to mark it as completed.
+"""
+                )
+            
+        else:
+            review_prompt = UserMessage(
+                source="orchestrator",
+                content=f"""
+You are a professional reviewer of the following task.
+
+That is the task the agent '{agent_name}' got: 
+{agent_task}
+
+That is the result that that agent produced:
+{agent_result}
+
+Check the agent's task against its result strictly, only choose that the task is completed if that is truly the case.
+
+If the the task did not complete successfully, make sure to be clear and concise about why it is not completed yet 
+and what could be improved to mark it as completed.
+"""     )
+
+        messages.append(review_prompt)
+        response = await self.llm_client.create(
+            messages=messages,
+            tools=[],
+            cancellation_token=CancellationToken(),
+            output_format=StepProgressEvaluation
+        )
+        return StepProgressEvaluation.model_validate(response.response_message)
+
+
+    
+    async def run_stream(self, task: str | Message | list[Message]) -> AsyncGenerator[Message | AgentResponse]:
+        print("started")
+        self.task = task
+        # generate the plan from the task before the loop starts
+        self.execution_plan: ExecutionPlan | None = await self.generate_execution_plan()  # it will not return None, because there is no return path for None
+        yield AssistantMessage(
+            source="orchestrator_agent",
+            content=self.execution_plan.model_dump_json()
+        )
+        print(f"Generated execution plan successfully: {self.execution_plan}")
+
+        # set the current agent to the first one in the ExecutionPlan
+        if self.execution_plan:
+            self.execution_state.last_to_current_agent_indices.clear()
+            self.execution_state.last_to_current_agent_indices.append(0)
+            self.execution_state.run_type = "execution"
+        else:
+            raise ValueError(f"The execution plan {self.execution_plan} seems to be empty.")
+        # start the loop once the execution plan is done
+        super().run_stream(task)
+
+    async def update_shared_state(self, new_messages: dict[str, list[Message]], last_agent_context: list[Message]) -> None:
+        """
+        Method that gets the new messages from the last agent and that agent's context and validates the result. And if the result is valid, it will move on, it will set the current agent to the next logical agent from the execution step, like from the execution plan. If it isn't the case, it will keep it how it is.
+        1. Validate the previous agent work using validate_result()
+        2. Based on that, 
+
+        """
+        if self.execution_state.last_to_current_agent_indices:
+            current_agent = self.execution_state.last_to_current_agent_indices[-1]
+        else:
+            raise ValueError(f"Execution state is missing last to current agent indices: {self.execution_state}")
+        last_agent_name: str | None = None
+        last_agent_message: AssistantMessage | None = None
+
+        for agent_name, messages in reversed(new_messages.items()):
+            for message in reversed(messages):
+                if isinstance(message, AssistantMessage):
+                    last_agent_name = agent_name
+                    last_agent_message = message
+                    break
+            if last_agent_message is not None:
+                break
+
+        if last_agent_message is None or last_agent_name is None:
+            raise ValueError(
+                f"No last agent message found, these are the messages: {new_messages}, "
+                "none of them seems to be an AssistantMessage to validate"
+            )
+
+        agent_task: str | None = None
+        for step in self.execution_plan.steps:
+            if step.agent == last_agent_name:
+                agent_task = step.task
+
+        if not agent_task:
+            raise ValueError(f"The agent task {agent_task} seems to not exist in the execution plan: {self.execution_plan}")
+        validation_result = await self.validate_result(
+            agent_name=last_agent_name,
+            agent_result=last_agent_message.content, # it can't be None, there is a check for that above
+            agent_task=agent_task,
+        )
+        if validation_result.step_completed:
+            # append the successful results to the shared task conversation history
+            self.shared_context.extend(chain.from_iterable(new_messages.values()))
+            # check whether we are already on the last step before assigning the next one
+            if self.execution_state.last_to_current_agent_indices:
+                if len(self.execution_plan.steps) > current_agent:
+                    self.execution_state.last_to_current_agent_indices.append(current_agent + 1)
+                else:
+                    print(f"The Orchestrator just finished, execution state: {self.execution_state}")
+            else:
+                self.execution_state.last_to_current_agent_indices.append(current_agent + 1)
+        else:
+            self.execution_state.step_progress_evaluations[current_agent].append(validation_result)
+            self.execution_state.run_type = "correction"
+            self.execution_state.correction_conversation_histories[
+                current_agent
+            ].extend(new_messages.values())
+
+    async def prepare_context_for_agent(self, shared_context: list[Message]) -> list[Message]:
+        context_for_next_agent: list[Message] = []
+        if self.execution_state.run_type == "execution":
+            user_task = self.extract_user_task(self.task)
+            if user_task:
+                context_for_next_agent.append(UserMessage(content=user_task))
+            context_for_next_agent.extend(shared_context)
+            return context_for_next_agent
+        else:
+            current_agent = self.execution_state.last_to_current_agent_indices[-1]
+            context_for_next_agent.extend(self.execution_state.correction_conversation_histories[current_agent])
+            return context_for_next_agent
+
+
+
+
+
+    async def select_next_agent(
+            self, 
+            task: list[Message], 
+            previous_messages_summary: list[Message] | None, 
+            last_result: dict[str, list[Message]] | None, 
+            previous_agent: BaseAgent | None
+        ) -> BaseAgent:
+        current_agent = self.execution_state.last_to_current_agent_indices[-1]
+        if current_agent:
+            return self.get_agent_by_name(self.execution_plan.steps[current_agent].agent)
+        else:
+            raise ValueError(f"The current agent {current_agent} seems to be empty/None")
+
+    def reset(self):
+        self.execution_plan = None
+        return super().reset()
 
 async def main():
-    chat_completion_client = OllamaChatCompletionClient(model="qwen3.5:4b")
+    chat_completion_client = OllamaChatCompletionClient(model="mimo-v2.6:9b")
     writer = BasicAgent(
         model=chat_completion_client,
         description="Writer of articles",
@@ -355,11 +501,11 @@ async def main():
                       )
     )
 
-    orchestrator = AIOrchestrator(
+    orchestrator = PlanBasedOrchestrator(
         agents=[researcher, writer, critic],
         termination=(TextMentionTermination("DONE") | MaxMessageTermination(6)),
         max_iterations=50,
-        llm_client=OllamaChatCompletionClient(model="qwen3.5:4b")
+        llm_client=chat_completion_client
     )
     async for event in orchestrator.run_stream(task="Write a short article about the benefits of local AI"):
         formatted_event = (

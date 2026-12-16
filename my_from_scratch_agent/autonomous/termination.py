@@ -31,7 +31,7 @@ class BaseTermination(ABC):
         return CompositeTermination([self, other], mode="all")
     
     @abstractmethod
-    def check(self, last_messages: list[Message]) -> None | StopMessage:
+    def check(self, last_messages: dict[str, list[Message]]) -> None | StopMessage:
         pass
     def is_met(self) -> bool:
         return self._met
@@ -86,8 +86,8 @@ class MaxMessageTermination(BaseTermination):
         self.count: int = 0
         self.max_messages: int = max_messages
 
-    def check(self, last_messages: list[Message]) -> StopMessage | None:
-        self.count += len(last_messages)
+    def check(self, last_messages: dict[str, list[Message]]) -> StopMessage | None:
+        self.count += len(last_messages.values())
         if self.count >= self.max_messages:
             self._met = True
             self._reason = f"Reached the maximum of {self.max_messages} messages"
@@ -105,8 +105,8 @@ class TextMentionTermination(BaseTermination):
         super().__init__()
         self.termination_text = termination_text
 
-    def check(self, last_messages: list[Message]):
-        for message in last_messages:
+    def check(self, last_messages: dict[str, list[Message]]):
+        for message in last_messages.values():
             if isinstance(message, AssistantMessage): 
                 if message.content and self.termination_text in message.content:
                     self._reason = (f"One of the last messages '{message}' contains '{self.termination_text}' "
