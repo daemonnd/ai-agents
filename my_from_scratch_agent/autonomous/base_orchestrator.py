@@ -1,4 +1,5 @@
 
+import logging
 import time
 from abc import ABC, abstractmethod
 from collections.abc import AsyncGenerator
@@ -6,10 +7,35 @@ from datetime import datetime
 
 from pydantic import BaseModel, Field
 
+from my_from_scratch_agent import log_config  # noqa: F401
 from my_from_scratch_agent.agent import BaseAgent
 from my_from_scratch_agent.autonomous.errors import AgentNotFoundError, NoNextAgentError
 from my_from_scratch_agent.autonomous.termination import BaseTermination, StopMessage
 from my_from_scratch_agent.messages import Message, UserMessage
+
+logger = logging.getLogger(__name__)
+
+
+def _format_messages_for_log(messages: list[Message], content_limit: int = 50) -> list[dict[str, object]]:
+    """Return a compact, readable summary of messages for debug logging."""
+    formatted: list[dict[str, object]] = []
+    for i, message in enumerate(messages):
+        content = getattr(message, "content", None)
+        if isinstance(content, str):
+            preview = content.replace("\n", "\\n")
+            content_preview = preview[:content_limit] + ("..." if len(preview) > content_limit else "")
+        else:
+            content_preview = content
+        formatted.append(
+            {
+                "index": i,
+                "type": message.__class__.__name__,
+                "source": getattr(message, "source", None),
+                "role": getattr(message, "role", None),
+                "content_preview": content_preview,
+            }
+        )
+    return formatted
 
 
 class AgentUsage(BaseModel):
@@ -98,16 +124,22 @@ class BaseOrchestrator(ABC):
 
         raise TypeError(f"Unsupported task type: {type(task).__name__}")
     async def run_stream(self, task: str | Message | list[Message]) -> AsyncGenerator[Message | AgentResponse]:
+        logger.debug("Starting orchestration loop")
         self.user_task = self.extract_user_task(task)
         self.task = task
         start_time: float = time.perf_counter()
         task = Message.to_message_list(task)
         self.shared_context = task.copy()
+        logger.debug(
+            "Initial shared context (%d message(s)): %s",
+            len(self.shared_context),
+            _format_messages_for_log(self.shared_context),
+        )
         next_agent: BaseAgent | None = None
         new_messages: dict[str, list[Message]] = {}
         stop_message: StopMessage | None = None
         while self.iterations_passed < self.max_iterations:
-            print(f"Starting iteration {self.iterations_passed + 1} of {self.max_iterations}")
+            logger.info("Starting iteration %d of %d", self.iterations_passed + 1, self.max_iterations)
             next_agent = await self.select_next_agent(
                 task=task, 
                 last_result=new_messages, 
@@ -117,18 +149,34 @@ class BaseOrchestrator(ABC):
             new_messages.clear()
             if not next_agent:
                 raise NoNextAgentError("There is no next agent, because select_next_agent returned None")
-            print(f"Selected next agent: {next_agent.name}")
+            logger.info("Selected next agent: %s", next_agent.name)
             agent_context: list[Message] = await self.prepare_context_for_agent(self.shared_context.copy())
-            print("Prepared context for next agent, executing it.")
+            logger.debug(
+                "Prepared context for next agent '%s' (%d message(s)): %s",
+                next_agent.name,
+                len(agent_context),
+                _format_messages_for_log(agent_context),
+            )
             async for message in self.execute_agent(next_agent, agent_context):
-                new_messages[next_agent.name].append(message)
+                try:
+                    new_messages[next_agent.name].append(message)
+                except KeyError:
+                    new_messages[next_agent.name] = []
+                    new_messages[next_agent.name].append(message)
                 yield message
 
+            logger.debug(
+                "Agent '%s' produced %d message(s) in iteration %d: %s",
+                next_agent.name,
+                len(new_messages.get(next_agent.name, [])),
+                self.iterations_passed + 1,
+                _format_messages_for_log(new_messages.get(next_agent.name, [])),
+            )
             await self.update_shared_state(new_messages, agent_context)
             self.iterations_passed += 1
             stop_message = self.termination.check(new_messages)
             if stop_message:
-                print("Termination condition met, interrupting the loop")
+                logger.info("Termination condition met: %s", stop_message.reason)
                 break
 
         yield AgentResponse(

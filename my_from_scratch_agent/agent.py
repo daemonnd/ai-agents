@@ -132,7 +132,7 @@ class BasicAgent(BaseAgent):
             context: list[str] = await self.memory.query(
                 query=user_task
             )
-            print("tried executing long term memory retrieval")
+            #print("tried executing long term memory retrieval")
             if context:
                 system_content += f"\n\nRelevant context:\n{'\n'.join(context)}"
         return AgentContext(
@@ -285,7 +285,7 @@ class BasicAgent(BaseAgent):
             else m
             for m in current_context.messages
         ]
-        print(f"Current context: {formatted_messages}")
+        #print(f"Current context: {formatted_messages}")
 
         formatted_messages = [
             m.model_copy(update={"content": m.content[:100]})
