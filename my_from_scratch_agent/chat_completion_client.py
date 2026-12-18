@@ -3,6 +3,7 @@ import json
 from abc import ABC, abstractmethod
 from asyncio import Task
 from collections.abc import AsyncGenerator
+from logging import getLogger
 from typing import Any, cast
 
 from openai import NOT_GIVEN, AsyncOpenAI, NotGiven
@@ -17,7 +18,9 @@ from rich import print
 
 from my_from_scratch_agent.cancellation import CancellationToken
 from my_from_scratch_agent.messages import Message, SystemMessage, UserMessage
-from my_from_scratch_agent.tools import Tool, ToolCall
+from my_from_scratch_agent.tools import Tool, ToolCall, ToolNotFoundError
+
+logger = getLogger(__name__)
 
 
 class Usage(BaseModel):
@@ -97,7 +100,19 @@ class OllamaChatCompletionClient(BaseChatCompletionClient):
     ) -> ResponseFormatJSONSchema | NotGiven:
         if output_format is None:
             return NOT_GIVEN
-        return type_to_response_format_param(output_format) 
+        return type_to_response_format_param(output_format)
+
+    @staticmethod
+    def _missing_tools_message(
+        missing_tool_names: list[str], available_tools: list[Tool]
+    ) -> str:
+        quoted_names = ", ".join(f"'{name}'" for name in missing_tool_names)
+        subject = "Tool" if len(missing_tool_names) == 1 else "Tools"
+        available = ", ".join(tool.name for tool in available_tools) or "none"
+        return (
+            f"{subject} {quoted_names} does not exist for this agent. "
+            f"Available tools: {available}."
+        )
 
     async def create(
             self,
@@ -147,14 +162,24 @@ class OllamaChatCompletionClient(BaseChatCompletionClient):
 
                 await asyncio.gather(cancellation_task, return_exceptions=True)
 
+            missing_tool_names: list[str] = []
+            tool_calls = ToolCall.convert_from_openai(
+                openai_tool_calls=response.choices[0].message.tool_calls or [],
+                available_tools=tools,
+                missing_tool_names=missing_tool_names,
+            )
+
+            response_message = response.choices[0].message.content or ""
+            if missing_tool_names:
+                notice = self._missing_tools_message(missing_tool_names, tools)
+                logger.warning("%s", notice)
+                response_message = f"{response_message}\n\n{notice}".strip()
+
             if not output_format:
                 return ChatCompletionResponse(
-                    response_message=response.choices[0].message.content,
+                    response_message=response_message,
                     model_parameters=model_params,
-                    tool_calls=ToolCall.convert_from_openai(
-                        openai_tool_calls=response.choices[0].message.tool_calls or [],
-                        available_tools=tools,
-                    ),
+                    tool_calls=tool_calls,
                     usage=Usage(
                         tokens_input=response.usage.prompt_tokens,
                         tokens_output=response.usage.completion_tokens,
@@ -168,13 +193,10 @@ class OllamaChatCompletionClient(BaseChatCompletionClient):
                 )
 
                 return ChatCompletionResponse(
-                    response_message=response.choices[0].message.content,
+                    response_message=response_message,
                     structured_output=structured_output,
                     model_parameters=model_params,
-                    tool_calls=ToolCall.convert_from_openai(
-                        openai_tool_calls=response.choices[0].message.tool_calls or [],
-                        available_tools=tools,
-                    ),
+                    tool_calls=tool_calls,
                     usage=Usage(
                         tokens_input=response.usage.prompt_tokens,
                         tokens_output=response.usage.completion_tokens,
@@ -210,6 +232,7 @@ class OllamaChatCompletionClient(BaseChatCompletionClient):
 
             response_parts: list[str] = []
             tool_call_fragments: dict[int, dict[str, Any]] = {}
+            missing_tool_names: list[str] = []
             usage: Usage | None = None
             stop_reason: str | None = None
             model = self.model
@@ -277,10 +300,16 @@ class OllamaChatCompletionClient(BaseChatCompletionClient):
                 if not isinstance(arguments, dict):
                     raise TypeError(f"Arguments for tool {name} must be a JSON object.")
 
-                ToolCall.find_tool(
-                    called_name=name,
-                    available_tools=tools,
-                )
+                try:
+                    ToolCall.find_tool(
+                        called_name=name,
+                        available_tools=tools,
+                    )
+                except ToolNotFoundError:
+                    # Drop calls to tools the agent doesn't have; report them
+                    # as a message instead so the agent can react to it.
+                    missing_tool_names.append(name)
+                    continue
 
                 yield ChatCompletionResponseChunk(
                     tool_call=ToolCall(
@@ -289,6 +318,18 @@ class OllamaChatCompletionClient(BaseChatCompletionClient):
                         arguments=arguments,
                     ),
                     response_chunk=None,
+                    stop_reason=None,
+                    usage=None,
+                    model=model,
+                    model_parameters=model_params,
+                )
+
+            if missing_tool_names:
+                notice = self._missing_tools_message(missing_tool_names, tools)
+                logger.warning("%s", notice)
+                yield ChatCompletionResponseChunk(
+                    tool_call=None,
+                    response_chunk=notice,
                     stop_reason=None,
                     usage=None,
                     model=model,

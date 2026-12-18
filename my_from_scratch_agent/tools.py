@@ -104,14 +104,29 @@ class ToolCall(BaseModel):
         cls,
         openai_tool_calls: list[ChatCompletionMessageToolCall],
         available_tools: list[Tool],
+        missing_tool_names: list[str] | None = None,
     ) -> list[ToolCall]:
+        """
+        Convert OpenAI tool calls into ToolCall objects.
+
+        Calls to tools the agent doesn't have are skipped and their names are
+        collected in `missing_tool_names` when that list is supplied. Without
+        it, an unknown tool still raises ToolNotFoundError.
+        """
         unified_tool_call_list: list[ToolCall] = []
         for tool_call in openai_tool_calls:
             called_name = tool_call.function.name
+            try:
+                cls.find_tool(
+                    called_name=called_name, available_tools=available_tools
+                )
+            except ToolNotFoundError:
+                if missing_tool_names is None:
+                    raise
+                missing_tool_names.append(called_name)
+                continue
+
             arguments = tool_call.function.arguments
-            tool = ToolCall.find_tool(  # TODO: make sure that non-availible tools are handled
-                called_name=called_name, available_tools=available_tools
-            )
             try:
                 arguments_dict: dict = json.loads(arguments)
             except json.JSONDecodeError as e:
@@ -121,7 +136,7 @@ class ToolCall(BaseModel):
                 raise
             unified_tool_call_list.append(
                 ToolCall(
-                    name=tool_call.function.name,
+                    name=called_name,
                     arguments=arguments_dict,
                     id=tool_call.id,
                 )

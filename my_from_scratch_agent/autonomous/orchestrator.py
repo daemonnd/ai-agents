@@ -19,6 +19,7 @@ from my_from_scratch_agent.autonomous.errors import (
 )
 from my_from_scratch_agent.autonomous.termination import (
     BaseTermination,
+    FunctionTermination,
     MaxMessageTermination,
     TextMentionTermination,
 )
@@ -262,6 +263,8 @@ class PlanBasedOrchestrator(BaseOrchestrator):
         self.first_run: bool = True
         self.execution_state: PlanBasedOrchestrator.ExecutionState
         self.execution_plan: ExecutionPlan 
+        self.is_done: bool = False
+        self.termination = (self.termination) | FunctionTermination(self._is_done)
 
 
 
@@ -284,6 +287,12 @@ The available Agents and their capabilities:
 Make sure to provide a concise and clear task for each agent, and explain briefly why you made that decision.
 
 If the task only takes 2 or 3 steps, that is fine.
+
+You are allowed to assign one agent twice, for example once for doing a first draft, then pick a reviewer and then pick the agent that wrote the first draft again.
+You have to be the one giving review/revision responsibilities 
+and the plan will be executed exactly as you say it. 
+Each agent receives the output of all the ones before them. 
+The execution stops once the final step is completed.
 """
             ))
         else:
@@ -431,7 +440,7 @@ and what could be improved to mark it as completed.
             output_format=StepProgressEvaluation
         )
         if response.structured_output:
-            validation_result = response.structured_output
+            validation_result: StepProgressEvaluation = response.structured_output
             if validation_result.step_completed:
                 logger.info(
                     "Validation succeeded for step %d (agent='%s', confidence=%.2f)",
@@ -485,6 +494,8 @@ and what could be improved to mark it as completed.
         async for event in super().run_stream(task):
             yield event
 
+    def _is_done(self, _: dict[str, list[Message]]):
+        return self.is_done
     async def update_shared_state(self, new_messages: dict[str, list[Message]], last_agent_context: list[Message]) -> None:
         """
         Method that gets the new messages from the last agent and that agent's context and validates the result. And if the result is valid, it will move on, it will set the current agent to the next logical agent from the execution step, like from the execution plan. If it isn't the case, it will keep it how it is.
@@ -559,6 +570,7 @@ and what could be improved to mark it as completed.
                 else:
                     logger.info("Plan execution finished (all %d step(s) completed)", len(self.execution_plan.steps))
                     logger.debug("Final execution state: %s", self.execution_state.model_dump())
+                    self.is_done = True
             else:
                 self.execution_state.last_to_current_agent_indices.append(current_agent + 1)
                 logger.info("Decision: initialized execution at step %d", current_agent + 1)
@@ -685,7 +697,7 @@ async def main():
 
     orchestrator = PlanBasedOrchestrator(
         agents=[researcher, writer, critic],
-        termination=(TextMentionTermination("DONE") | MaxMessageTermination(6)),
+        termination=TextMentionTermination("DONE"),
         max_iterations=50,
         llm_client=chat_completion_client
     )
