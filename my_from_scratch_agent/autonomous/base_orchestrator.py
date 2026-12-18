@@ -11,6 +11,7 @@ from my_from_scratch_agent import log_config  # noqa: F401
 from my_from_scratch_agent.agent import BaseAgent
 from my_from_scratch_agent.autonomous.errors import AgentNotFoundError, NoNextAgentError
 from my_from_scratch_agent.autonomous.termination import BaseTermination, StopMessage
+from my_from_scratch_agent.chat_completion_client import LLMUsage
 from my_from_scratch_agent.messages import Message, UserMessage
 
 logger = logging.getLogger(__name__)
@@ -51,6 +52,17 @@ class AgentUsage(BaseModel):
 
 class AgentResponse(BaseModel):
     """class for an agent response"""
+    messages: list[Message] = Field(default_factory=list)
+    usage: LLMUsage = Field(description="The total usage that the agent consumed")
+    name: str = Field(description="The name of the agent")
+    # uses start_time and end_time so it is clear when it ran, 
+    # duration or end time alone are not able to provide this
+    start_time: datetime = Field(description="When the agent started / got the task") 
+    end_time: datetime = Field(description="When the agent response finished generating", default_factory=datetime.now)
+    stop_message: StopMessage = Field(description="Why the agent replied and did not continue")
+
+class OrchestratorResponse(BaseModel):
+    """class for an orchestrator response"""
     messages: list[Message] = Field(default_factory=list)
     usage: AgentUsage = Field(description="The total usage that the agent consumed")
     source: str = Field(description="The Agent that produced the final response")

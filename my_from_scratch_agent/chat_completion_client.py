@@ -23,7 +23,7 @@ from my_from_scratch_agent.tools import Tool, ToolCall, ToolNotFoundError
 logger = getLogger(__name__)
 
 
-class Usage(BaseModel):
+class LLMUsage(BaseModel):
     tokens_input: int
     tokens_output: int
 
@@ -32,7 +32,7 @@ class ChatCompletionResponse(BaseModel):
     response_message: str
     model_parameters: dict
     tool_calls: list[ToolCall] = []
-    usage: Usage | None
+    usage: LLMUsage | None
     model: str
     stop_reason: str
     structured_output: BaseModel | None = None
@@ -42,7 +42,7 @@ class ChatCompletionResponseChunk(BaseModel):
     tool_call: ToolCall | None
     response_chunk: str | None
     stop_reason: str | None
-    usage: Usage | None
+    usage: LLMUsage | None
     model: str
     model_parameters: dict
 
@@ -197,7 +197,7 @@ class OllamaChatCompletionClient(BaseChatCompletionClient):
                     structured_output=structured_output,
                     model_parameters=model_params,
                     tool_calls=tool_calls,
-                    usage=Usage(
+                    usage=LLMUsage(
                         tokens_input=response.usage.prompt_tokens,
                         tokens_output=response.usage.completion_tokens,
                     ),
@@ -233,7 +233,7 @@ class OllamaChatCompletionClient(BaseChatCompletionClient):
             response_parts: list[str] = []
             tool_call_fragments: dict[int, dict[str, Any]] = {}
             missing_tool_names: list[str] = []
-            usage: Usage | None = None
+            usage: LLMUsage | None = None
             stop_reason: str | None = None
             model = self.model
 
@@ -241,7 +241,7 @@ class OllamaChatCompletionClient(BaseChatCompletionClient):
                 model = chunk.model or model
 
                 if chunk.usage is not None:
-                    usage = Usage(
+                    usage = LLMUsage(
                         tokens_input=chunk.usage.prompt_tokens,
                         tokens_output=chunk.usage.completion_tokens,
                     )
@@ -361,12 +361,12 @@ class OllamaChatCompletionClient(BaseChatCompletionClient):
             model_parameters: dict = {}
         response_parts: list[str] = []
         tool_calls: list[ToolCall] = []
-        usage: Usage | None = None
+        usage: LLMUsage | None = None
         stop_reason = ""
 
         for chunk in response_chunks:
             if chunk.usage is not None:
-                usage: Usage | None = chunk.usage
+                usage: LLMUsage | None = chunk.usage
             if chunk.response_chunk is not None:
                 response_parts.append(chunk.response_chunk)
             if chunk.tool_call is not None:

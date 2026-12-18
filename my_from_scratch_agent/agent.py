@@ -6,6 +6,7 @@ from collections.abc import AsyncGenerator
 
 from rich import print
 
+from my_from_scratch_agent.autonomous.base_orchestrator import AgentResponse
 from my_from_scratch_agent.cancellation import CancellationToken, OperationCancelled
 from my_from_scratch_agent.chat_completion_client import (
     BaseChatCompletionClient,
@@ -142,90 +143,89 @@ class BasicAgent(BaseAgent):
             ]
         )
 
-    async def run(self, task: str | Message | list[Message]) -> AgentContext:
-        current_context = await self._prepare_llm_messages(Message.to_message_list(task))
+    async def run(self, task: str | Message | list[Message], user_task: Message) -> AgentResponse:
+        """
+        Runs the agent with with task as context (the `instructions` will be at the very beginning of what the agent receives.)
+        the `user_task` refers to the task from the user to the agent, which is used for RAG / long-term memory retrieval
+        """
+        current_context = await self._prepare_llm_messages(Message.to_message_list(task), user_task=user_task)
+        while True:
+            self.cancellation_token.check_cancellation()
 
-        print(f"[red]Task: {task}[/red]")
+            response: ChatCompletionResponse = await self.model.create(
+                current_context.messages,
+                tools=self.available_tools,
+                cancellation_token=self.cancellation_token,
+                output_format=None
+            )
 
-        try:
-            while True:
-                self.cancellation_token.check_cancellation()
+            self.cancellation_token.check_cancellation()
 
-                response: ChatCompletionResponse = await self.model.create(
-                    current_context.messages,
-                    tools=self.available_tools,
-                    cancellation_token=self.cancellation_token,
+            if not response.response_message and not response.tool_calls:
+                continue
+
+            assistant_message = AssistantMessage(
+                content=response.response_message,
+                tool_calls=response.tool_calls,
+                source=self.name
+            )
+            current_context.append_message(assistant_message)
+
+            print("\n[green]Model response:[/green]")
+            print(response)
+
+            if response.tool_calls:
+                tools_to_execute = [
+                    asyncio.create_task(
+                        self._execute_tool_call(called_tool)
+                    )
+                    for called_tool in response.tool_calls
+                ]
+
+                tools_future = asyncio.gather(*tools_to_execute)
+                cancellation_task = asyncio.create_task(
+                    self.cancellation_token.wait_for_cancellation(),
+                    name="cancellation-waiter",
                 )
 
-                self.cancellation_token.check_cancellation()
-
-                if not response.response_message and not response.tool_calls:
-                    continue
-
-                assistant_message = AssistantMessage(
-                    content=response.response_message,
-                    tool_calls=response.tool_calls,
-                    source=self.name
-                )
-                current_context.append_message(assistant_message)
-
-                print("\n[green]Model response:[/green]")
-                print(response)
-
-                if response.tool_calls:
-                    tools_to_execute = [
-                        asyncio.create_task(
-                            self._execute_tool_call(called_tool)
-                        )
-                        for called_tool in response.tool_calls
-                    ]
-
-                    tools_future = asyncio.gather(*tools_to_execute)
-                    cancellation_task = asyncio.create_task(
-                        self.cancellation_token.wait_for_cancellation(),
-                        name="cancellation-waiter",
+                try:
+                    done, pending = await asyncio.wait(
+                        [tools_future, cancellation_task],
+                        return_when=asyncio.FIRST_COMPLETED,
                     )
 
-                    try:
-                        done, pending = await asyncio.wait(
-                            [tools_future, cancellation_task],
-                            return_when=asyncio.FIRST_COMPLETED,
-                        )
-
-                        if cancellation_task in done:
-                            for tool_task in tools_to_execute:
-                                if not tool_task.done():
-                                    tool_task.cancel()
-
-                            await asyncio.gather(
-                                *tools_to_execute,
-                                return_exceptions=True,
-                            )
-
-                            cancellation_task.result()
-
-                        tool_call_results = tools_future.result()
-                        current_context.append_multiple_messages(
-                            tool_call_results
-                        )
-
-                    finally:
-                        if not cancellation_task.done():
-                            cancellation_task.cancel()
+                    if cancellation_task in done:
+                        for tool_task in tools_to_execute:
+                            if not tool_task.done():
+                                tool_task.cancel()
 
                         await asyncio.gather(
-                            cancellation_task,
+                            *tools_to_execute,
                             return_exceptions=True,
                         )
 
-                else:
-                    self.context.append_multiple_messages(
-                        current_context.messages[len(self.context.messages):]
-                    )
-                    return self.context
+                        cancellation_task.result()
 
-        except OperationCancelled:
-            raise
+                    tool_call_results = tools_future.result()
+                    current_context.append_multiple_messages(
+                        tool_call_results
+                    )
+
+                finally:
+                    if not cancellation_task.done():
+                        cancellation_task.cancel()
+
+                    await asyncio.gather(
+                        cancellation_task,
+                        return_exceptions=True,
+                    )
+
+            else:
+                self.context.append_multiple_messages(
+                    current_context.messages[len(self.context.messages):]
+                )
+                return self.context
+
 
 
     async def consume_stream(self, context: list[Message]) -> ChatCompletionResponse:
