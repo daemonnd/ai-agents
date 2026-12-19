@@ -9,6 +9,7 @@ from datetime import datetime
 from pydantic import BaseModel, Field
 from rich import print
 
+from my_from_scratch_agent.autonomous.termination import StopMessage
 from my_from_scratch_agent.cancellation import CancellationToken, OperationCancelled
 from my_from_scratch_agent.chat_completion_client import (
     BaseChatCompletionClient,
@@ -42,25 +43,18 @@ class AgentUsage(BaseModel):
     memory_operations: int = 0
     cost_estimate: float = 0
 
-    def __add__(self, other: AgentUsage) -> AgentUsage:
-        return AgentUsage(
-            llm_calls=self.llm_calls + other.llm_calls,
-            tokens_input=self.tokens_input + other.tokens_input,
-            tokens_output=self.tokens_output + other.tokens_output,
-            memory_operations=self.memory_operations + other.memory_operations,
-            cost_estimate= self.cost_estimate + other.cost_estimate
-        )
-
 
 
 class AgentResponse(BaseModel):
     """class for an agent response"""
     messages: list[Message] = Field(default_factory=list)
     usage: AgentUsage = Field(description="The total usage that the agent consumed")
-    source: str = Field(description="The Agent that produced the final response")
-    start_time: datetime = Field(description="When the agent started generating a response")
+    name: str = Field(description="The name of the agent")
+    # uses start_time and end_time so it is clear when it ran, 
+    # duration or end time alone are not able to provide this
+    start_time: datetime = Field(description="When the agent started / got the task") 
     end_time: datetime = Field(description="When the agent response finished generating", default_factory=datetime.now)
-    finish_reason: str = Field(description="Why the agent finished")
+    stop_message: StopMessage = Field(description="Why the agent replied and did not continue")
 
 class BaseAgent(ABC):
     def __init__(
@@ -438,8 +432,8 @@ class Agent(BaseAgent):
 
         else:
             agent_response = AgentResponse(
+                name=self.name,
                 messages=current_context.messages,
-                source=self.name,
                 usage=AgentUsage(
                     llm_calls=llm_calls,
                     tokens_input=tokens_input,
@@ -448,12 +442,12 @@ class Agent(BaseAgent):
                     memory_operations=self.memory_operations,
                 ),
                 start_time=start_time,
-                finish_reason=finish_reason,
+                stop_message=StopMessage(source=finish_reason, reason=f"Last agent finished with stop reason {finish_reason}")
             )
             logger.info(
                 "Agent '%s' run completed (finish_reason=%s, llm_calls=%d, tool_calls=%d, tokens_in=%d, tokens_out=%d, memory_ops=%d)",
                 self.name,
-                agent_response.finish_reason,
+                agent_response.stop_message.source,
                 agent_response.usage.llm_calls,
                 agent_response.usage.tool_calls,
                 agent_response.usage.tokens_input,

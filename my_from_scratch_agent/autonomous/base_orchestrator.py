@@ -8,9 +8,10 @@ from datetime import datetime
 from pydantic import BaseModel, Field
 
 from my_from_scratch_agent import log_config  # noqa: F401
-from my_from_scratch_agent.agent import BaseAgent
+from my_from_scratch_agent.agent import AgentUsage, BaseAgent
 from my_from_scratch_agent.autonomous.errors import AgentNotFoundError, NoNextAgentError
 from my_from_scratch_agent.autonomous.termination import BaseTermination, StopMessage
+from my_from_scratch_agent.chat_completion_client import LLMUsage
 from my_from_scratch_agent.messages import Message, UserMessage
 
 logger = logging.getLogger(__name__)
@@ -37,6 +38,15 @@ def _format_messages_for_log(messages: list[Message], content_limit: int = 50) -
         )
     return formatted
 
+
+
+class OrchestratorResponse(BaseModel):
+    """class for an orchestrator response"""
+    messages: list[Message] = Field(default_factory=list)
+    usage: AgentUsage = Field(description="The total usage that the agent consumed")
+    source: str = Field(description="The Agent that produced the final response")
+    timestamp: datetime = Field(description="When the agent response finished generating", default_factory=datetime.now)
+    stop_message: StopMessage = Field(description="Why the agent replied and did not continue")
 
 class BaseOrchestrator(ABC):
     def __init__(self, agents: list[BaseAgent], termination: BaseTermination, max_iterations: int = 50) -> None:
