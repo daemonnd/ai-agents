@@ -1,4 +1,6 @@
 from abc import ABC, abstractmethod
+from collections.abc import Callable
+from itertools import chain
 from typing import Literal
 
 from pydantic import BaseModel, Field
@@ -31,7 +33,7 @@ class BaseTermination(ABC):
         return CompositeTermination([self, other], mode="all")
     
     @abstractmethod
-    def check(self, last_messages: list[Message]) -> None | StopMessage:
+    def check(self, last_messages: dict[str, list[Message]]) -> None | StopMessage:
         pass
     def is_met(self) -> bool:
         return self._met
@@ -79,15 +81,38 @@ class CompositeTermination(BaseTermination):
         for termination in self.terminations:
             termination.reset()
             
+class FunctionTermination(BaseTermination):
+    def __init__(
+        self, 
+        func: Callable[[dict[str, list[Message]]], bool]
+    ) -> None:
+        """
+        Parameters:
+            func: Callable has to be a normal function that takes a `dict[str, list[Message]]` as input, it represents the latest messages in the list from the agents and the str key if for the name of the agents (even though it is usually one)
+        """
+        super().__init__()
+        self.func = func
 
+    def check(self, last_messages: dict[str, list[Message]]) -> None | StopMessage:
+        """
+        Runs the provided function that has to be a normal function.
+        """
+        if self.func(last_messages):
+            return StopMessage(
+                reason=f"Function '{self.func.__name__}' returned True",
+                source="FunctionTermination"
+            )
+
+
+    
 class MaxMessageTermination(BaseTermination):
     def __init__(self, max_messages: int) -> None:
         super().__init__()
         self.count: int = 0
         self.max_messages: int = max_messages
 
-    def check(self, last_messages: list[Message]) -> StopMessage | None:
-        self.count += len(last_messages)
+    def check(self, last_messages: dict[str, list[Message]]) -> StopMessage | None:
+        self.count += sum(len(msgs) for msgs in last_messages.values())
         if self.count >= self.max_messages:
             self._met = True
             self._reason = f"Reached the maximum of {self.max_messages} messages"
@@ -105,8 +130,8 @@ class TextMentionTermination(BaseTermination):
         super().__init__()
         self.termination_text = termination_text
 
-    def check(self, last_messages: list[Message]):
-        for message in last_messages:
+    def check(self, last_messages: dict[str, list[Message]]):
+        for message in chain.from_iterable(last_messages.values()):
             if isinstance(message, AssistantMessage): 
                 if message.content and self.termination_text in message.content:
                     self._reason = (f"One of the last messages '{message}' contains '{self.termination_text}' "

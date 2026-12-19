@@ -5,7 +5,7 @@ from rich.logging import RichHandler
 
 class ConsoleDependencyFilter(logging.Filter):
     def filter(self, record: logging.LogRecord) -> bool:
-        return record.name.startswith("my_from_scratch_agent")
+        return record.name.startswith("my_from_scratch_agent") or record.name == "__main__"
 
 
 rich_handler = RichHandler()

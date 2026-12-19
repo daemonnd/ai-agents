@@ -3,6 +3,7 @@ import json
 from abc import ABC, abstractmethod
 from asyncio import Task
 from collections.abc import AsyncGenerator
+from logging import getLogger
 from typing import Any, cast
 
 from openai import NOT_GIVEN, AsyncOpenAI, NotGiven
@@ -17,7 +18,9 @@ from rich import print
 
 from my_from_scratch_agent.cancellation import CancellationToken
 from my_from_scratch_agent.messages import Message, SystemMessage, UserMessage
-from my_from_scratch_agent.tools import Tool, ToolCall
+from my_from_scratch_agent.tools import Tool, ToolCall, ToolNotFoundError
+
+logger = getLogger(__name__)
 
 
 class Usage(BaseModel):
@@ -32,6 +35,7 @@ class ChatCompletionResponse(BaseModel):
     usage: Usage | None
     model: str
     stop_reason: str
+    structured_output: BaseModel | None = None
 
 
 class ChatCompletionResponseChunk(BaseModel):
@@ -96,69 +100,110 @@ class OllamaChatCompletionClient(BaseChatCompletionClient):
     ) -> ResponseFormatJSONSchema | NotGiven:
         if output_format is None:
             return NOT_GIVEN
-        return type_to_response_format_param(output_format) 
+        return type_to_response_format_param(output_format)
+
+    @staticmethod
+    def _missing_tools_message(
+        missing_tool_names: list[str], available_tools: list[Tool]
+    ) -> str:
+        quoted_names = ", ".join(f"'{name}'" for name in missing_tool_names)
+        subject = "Tool" if len(missing_tool_names) == 1 else "Tools"
+        available = ", ".join(tool.name for tool in available_tools) or "none"
+        return (
+            f"{subject} {quoted_names} does not exist for this agent. "
+            f"Available tools: {available}."
+        )
 
     async def create(
-        self,
-        messages: list[Message],
-        tools: list[Tool],
-        cancellation_token: CancellationToken,
-        output_format: type[BaseModel] | None = None,
-        model_parameters: dict[str, Any] | None = None,
-    ) -> ChatCompletionResponse:
-        model_params: dict[str, Any] = model_parameters or {}
-        open_ai_tools: list[dict] = []
-        for tool in tools:
-            open_ai_tools.append(tool.convert_to_openai())
-        tools_param: list[ChatCompletionToolParam] = cast(
-            list[ChatCompletionToolParam], open_ai_tools
-        )
-
-        request_task: Task = asyncio.create_task(
-            self.client.chat.completions.create(
-                model=self.model,
-                messages=Message.convert_to_openai(messages=messages),
-                tools=tools_param,
-                response_format=OllamaChatCompletionClient.to_openai_response_format(output_format=output_format),
-                **model_params,
-            )
-        )
-        cancellation_task = asyncio.create_task(
-            cancellation_token.wait_for_cancellation(), name="cancellation-waiter"
-        )
-
-        try:
-            done, pending = await asyncio.wait(
-                [request_task, cancellation_task],
-                return_when=asyncio.FIRST_COMPLETED,
+            self,
+            messages: list[Message],
+            tools: list[Tool],
+            cancellation_token: CancellationToken,
+            output_format: type[BaseModel] | None = None,
+            model_parameters: dict[str, Any] | None = None,
+        ) -> ChatCompletionResponse:
+            model_params: dict[str, Any] = model_parameters or {}
+            open_ai_tools: list[dict] = []
+            for tool in tools:
+                open_ai_tools.append(tool.convert_to_openai())
+            tools_param: list[ChatCompletionToolParam] = cast(
+                list[ChatCompletionToolParam], open_ai_tools
             )
 
-            if cancellation_task in done:
-                request_task.cancel()
-                await asyncio.gather(request_task, return_exceptions=True)
-                cancellation_task.result()  # Propagates OperationCancelled
+            request_task: Task = asyncio.create_task(
+                self.client.chat.completions.create(
+                    model=self.model,
+                    messages=Message.convert_to_openai(messages=messages),
+                    tools=tools_param,
+                    response_format=OllamaChatCompletionClient.to_openai_response_format(output_format=output_format),
+                    **model_params,
+                )
+            )
+            cancellation_task = asyncio.create_task(
+                cancellation_token.wait_for_cancellation(), name="cancellation-waiter"
+            )
 
-            response = request_task.result()
+            try:
+                done, _ = await asyncio.wait(
+                    [request_task, cancellation_task],
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
 
-        finally:
-            if not cancellation_task.done():
-                cancellation_task.cancel()
+                if cancellation_task in done:
+                    request_task.cancel()
+                    await asyncio.gather(request_task, return_exceptions=True)
+                    cancellation_task.result()  # Propagates OperationCancelled
 
-            await asyncio.gather(cancellation_task, return_exceptions=True)
-        return ChatCompletionResponse(
-            response_message=response.choices[0].message.content,
-            model_parameters=model_params,
-            tool_calls=ToolCall.convert_from_openai(
+                response = request_task.result()
+
+            finally:
+                if not cancellation_task.done():
+                    cancellation_task.cancel()
+
+                await asyncio.gather(cancellation_task, return_exceptions=True)
+
+            missing_tool_names: list[str] = []
+            tool_calls = ToolCall.convert_from_openai(
                 openai_tool_calls=response.choices[0].message.tool_calls or [],
-                availible_tools=tools,
-            ),
-            usage=Usage(
-                tokens_input=response.usage.prompt_tokens,
-                tokens_output=response.usage.completion_tokens,
-            ),
-            model=response.model,
-            stop_reason=response.choices[0].finish_reason,
-        )
+                available_tools=tools,
+                missing_tool_names=missing_tool_names,
+            )
+
+            response_message = response.choices[0].message.content or ""
+            if missing_tool_names:
+                notice = self._missing_tools_message(missing_tool_names, tools)
+                logger.warning("%s", notice)
+                response_message = f"{response_message}\n\n{notice}".strip()
+
+            if not output_format:
+                return ChatCompletionResponse(
+                    response_message=response_message,
+                    model_parameters=model_params,
+                    tool_calls=tool_calls,
+                    usage=Usage(
+                        tokens_input=response.usage.prompt_tokens,
+                        tokens_output=response.usage.completion_tokens,
+                    ),
+                    model=response.model,
+                    stop_reason=response.choices[0].finish_reason,
+                )
+            else:
+                structured_output = output_format.model_validate_json(
+                    response.choices[0].message.content
+                )
+
+                return ChatCompletionResponse(
+                    response_message=response_message,
+                    structured_output=structured_output,
+                    model_parameters=model_params,
+                    tool_calls=tool_calls,
+                    usage=Usage(
+                        tokens_input=response.usage.prompt_tokens,
+                        tokens_output=response.usage.completion_tokens,
+                    ),
+                    model=response.model,
+                    stop_reason=response.choices[0].finish_reason,
+                )
 
     async def create_stream(
         self,
@@ -187,6 +232,7 @@ class OllamaChatCompletionClient(BaseChatCompletionClient):
 
             response_parts: list[str] = []
             tool_call_fragments: dict[int, dict[str, Any]] = {}
+            missing_tool_names: list[str] = []
             usage: Usage | None = None
             stop_reason: str | None = None
             model = self.model
@@ -254,10 +300,16 @@ class OllamaChatCompletionClient(BaseChatCompletionClient):
                 if not isinstance(arguments, dict):
                     raise TypeError(f"Arguments for tool {name} must be a JSON object.")
 
-                ToolCall.find_tool(
-                    called_name=name,
-                    available_tools=tools,
-                )
+                try:
+                    ToolCall.find_tool(
+                        called_name=name,
+                        available_tools=tools,
+                    )
+                except ToolNotFoundError:
+                    # Drop calls to tools the agent doesn't have; report them
+                    # as a message instead so the agent can react to it.
+                    missing_tool_names.append(name)
+                    continue
 
                 yield ChatCompletionResponseChunk(
                     tool_call=ToolCall(
@@ -266,6 +318,18 @@ class OllamaChatCompletionClient(BaseChatCompletionClient):
                         arguments=arguments,
                     ),
                     response_chunk=None,
+                    stop_reason=None,
+                    usage=None,
+                    model=model,
+                    model_parameters=model_params,
+                )
+
+            if missing_tool_names:
+                notice = self._missing_tools_message(missing_tool_names, tools)
+                logger.warning("%s", notice)
+                yield ChatCompletionResponseChunk(
+                    tool_call=None,
+                    response_chunk=notice,
                     stop_reason=None,
                     usage=None,
                     model=model,
