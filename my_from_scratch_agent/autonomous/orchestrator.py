@@ -8,7 +8,7 @@ from typing import Literal
 from pydantic import BaseModel, Field, ValidationError
 
 from my_from_scratch_agent import log_config  # noqa: F401
-from my_from_scratch_agent.agent import BaseAgent, BasicAgent
+from my_from_scratch_agent.agent import BaseAgent, Agent
 from my_from_scratch_agent.autonomous.base_orchestrator import (
     AgentResponse,
     BaseOrchestrator,
@@ -659,7 +659,7 @@ and what could be improved to mark it as completed.
 
 async def main():
     chat_completion_client = OllamaChatCompletionClient(model="mimo-v2.6:9b")
-    writer = BasicAgent(
+    writer = Agent(
         model=chat_completion_client,
         description="Writer of articles",
         name="writer",
@@ -668,7 +668,7 @@ async def main():
         available_tools=[],
         context=AgentContext()
     )
-    critic = BasicAgent(
+    critic = Agent(
         model=chat_completion_client,
         name="critic",
         description="critic of articles",
@@ -685,7 +685,7 @@ async def main():
         available_tools=[],
         context=AgentContext()
     )
-    researcher = BasicAgent(
+    researcher = Agent(
         model=chat_completion_client,
         name="researcher",
         description="researcher for searching infos and arguments for the articles",

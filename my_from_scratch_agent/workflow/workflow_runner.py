@@ -7,7 +7,7 @@ from typing import Any
 from openai import BaseModel
 
 from my_from_scratch_agent import log_config  # noqa: F401
-from my_from_scratch_agent.agent import BasicAgent
+from my_from_scratch_agent.agent import Agent
 from my_from_scratch_agent.cancellation import CancellationToken
 from my_from_scratch_agent.chat_completion_client import OllamaChatCompletionClient
 from my_from_scratch_agent.context import AgentContext
@@ -485,7 +485,7 @@ async def main():
         func=add_ten
     )
     
-    agent = BasicAgent(
+    agent = Agent(
         model=OllamaChatCompletionClient(),
         available_tools=[],
         context=AgentContext(),
