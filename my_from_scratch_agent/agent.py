@@ -445,7 +445,6 @@ class Agent(BaseAgent):
 
 async def main():
     model = OllamaChatCompletionClient()
-    context = AgentContext()
     cancellation_token = CancellationToken()
     loop: asyncio.AbstractEventLoop = asyncio.get_running_loop()
     loop.add_signal_handler(signal.SIGINT, cancellation_token.set_cancellation)
@@ -465,7 +464,6 @@ async def main():
                 to_exec=get_weather,
             ),
         ],
-        context=context,
         cancellation_token=cancellation_token,
     )
     print(f"Starting agent with model {model.model}")

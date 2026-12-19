@@ -3,7 +3,7 @@ import inspect
 import json
 from collections.abc import Callable
 from datetime import datetime
-from typing import Any
+from typing import Any, get_type_hints
 
 from openai.types.chat import ChatCompletionMessageToolCall
 from pydantic import BaseModel, model_validator
@@ -66,6 +66,21 @@ class Tool(BaseModel):
         }
         return conversion_dict.get(python_type, "null")
 
+    @classmethod
+    def _json_schema_type(cls, annotation: Any) -> str:
+        """Map resolved Python annotations to JSON Schema types."""
+        origin = getattr(annotation, "__origin__", None)
+        args = getattr(annotation, "__args__", ())
+        if origin is not None and type(None) in args:
+            non_none = next((arg for arg in args if arg is not type(None)), Any)
+            return cls._json_schema_type(non_none)
+        mapping = {str: "string", int: "integer", float: "number", bool: "boolean"}
+        if annotation in mapping:
+            return mapping[annotation]
+        if annotation is Any or annotation is inspect.Parameter.empty:
+            return "string"
+        return "string"
+
     def convert_to_openai(self) -> dict:
         result: dict = {
             "type": "function",
@@ -80,9 +95,15 @@ class Tool(BaseModel):
             },
         }
 
-        for name, parameters in inspect.signature(self.to_exec).parameters.items():
+        signature = inspect.signature(self.to_exec)
+        try:
+            hints = get_type_hints(self.to_exec)
+        except (NameError, TypeError):
+            hints = {}
+        for name, parameters in signature.parameters.items():
+            annotation = hints.get(name, parameters.annotation)
             result["function"]["parameters"]["properties"][name] = {
-                "type": self._type_conversion(parameters.annotation)
+                "type": self._json_schema_type(annotation)
             }
             if parameters.default is inspect._empty:
                 try:
