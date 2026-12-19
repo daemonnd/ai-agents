@@ -293,6 +293,8 @@ You have to be the one giving review/revision responsibilities
 and the plan will be executed exactly as you say it. 
 Each agent receives the output of all the ones before them. 
 The execution stops once the final step is completed.
+
+You are only allowed to assign agents to steps that actually exist.
 """
             ))
         else:

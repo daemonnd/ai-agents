@@ -4,6 +4,7 @@ from abc import ABC, abstractmethod
 from asyncio import AbstractEventLoop
 from collections.abc import AsyncGenerator
 
+from pydantic import BaseModel
 from rich import print
 
 from my_from_scratch_agent.cancellation import CancellationToken, OperationCancelled
@@ -142,8 +143,8 @@ class BasicAgent(BaseAgent):
             ]
         )
 
-    async def run(self, task: str | Message | list[Message]) -> AgentContext:
-        current_context = await self._prepare_llm_messages(Message.to_message_list(task))
+    async def run(self, task: str | Message | list[Message], user_task: str) -> AgentContext:
+        current_context = await self._prepare_llm_messages(Message.to_message_list(task), user_task=user_task)
 
         print(f"[red]Task: {task}[/red]")
 
@@ -155,6 +156,7 @@ class BasicAgent(BaseAgent):
                     current_context.messages,
                     tools=self.available_tools,
                     cancellation_token=self.cancellation_token,
+                    output_format=None
                 )
 
                 self.cancellation_token.check_cancellation()
