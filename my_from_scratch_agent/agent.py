@@ -7,6 +7,7 @@ from collections.abc import AsyncGenerator
 from datetime import datetime
 
 from pydantic import BaseModel
+from rich import print
 
 from my_from_scratch_agent.autonomous.types._agent import AgentResponse, AgentUsage
 from my_from_scratch_agent.autonomous.types._llm import ChatCompletionResponse
@@ -43,7 +44,6 @@ class BaseAgent(ABC):
         available_tools: list[Tool],
         instructions: str,
         description: str,
-        context: AgentContext | None = None,
         cancellation_token: CancellationToken | None = None,
         memory: BaseMemory | None = None,
     ) -> None:
@@ -129,7 +129,6 @@ class Agent(BaseAgent):
         available_tools: list[Tool], 
         instructions: str, 
         description: str, 
-        context: AgentContext | None = None, 
         cancellation_token: CancellationToken | None = None, 
         memory: BaseMemory | None = None,
         max_allowed_empty_responses: int = 5
@@ -140,7 +139,6 @@ class Agent(BaseAgent):
             available_tools, 
             instructions, 
             description, 
-            context, 
             cancellation_token, 
             memory
         )
