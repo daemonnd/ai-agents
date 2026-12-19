@@ -38,25 +38,6 @@ def _format_messages_for_log(messages: list[Message], content_limit: int = 50) -
     return formatted
 
 
-class AgentUsage(BaseModel):
-    duration: float 
-    llm_calls: int
-    tokens_input: int
-    tokens_output: int
-    tool_calls: int = 0
-    memory_operations: int = 0
-    cost_estimate: float = 0
-
-
-
-class AgentResponse(BaseModel):
-    """class for an agent response"""
-    messages: list[Message] = Field(default_factory=list)
-    usage: AgentUsage = Field(description="The total usage that the agent consumed")
-    source: str = Field(description="The Agent that produced the final response")
-    timestamp: datetime = Field(description="When the agent response finished generating", default_factory=datetime.now)
-    stop_message: StopMessage = Field(description="Why the agent replied and did not continue")
-
 class BaseOrchestrator(ABC):
     def __init__(self, agents: list[BaseAgent], termination: BaseTermination, max_iterations: int = 50) -> None:
         super().__init__()

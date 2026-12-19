@@ -1,17 +1,18 @@
 import asyncio
+import logging
 import signal
 from abc import ABC, abstractmethod
 from asyncio import AbstractEventLoop
 from collections.abc import AsyncGenerator
+from datetime import datetime
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from rich import print
 
 from my_from_scratch_agent.cancellation import CancellationToken, OperationCancelled
 from my_from_scratch_agent.chat_completion_client import (
     BaseChatCompletionClient,
     ChatCompletionResponse,
-    ChatCompletionResponseChunk,
     OllamaChatCompletionClient,
 )
 from my_from_scratch_agent.context import AgentContext
@@ -31,6 +32,35 @@ from my_from_scratch_agent.tools import (
     math_tool,
 )
 
+logger = logging.getLogger(__name__)
+
+class AgentUsage(BaseModel):
+    llm_calls: int
+    tokens_input: int
+    tokens_output: int
+    tool_calls: int = 0
+    memory_operations: int = 0
+    cost_estimate: float = 0
+
+    def __add__(self, other: AgentUsage) -> AgentUsage:
+        return AgentUsage(
+            llm_calls=self.llm_calls + other.llm_calls,
+            tokens_input=self.tokens_input + other.tokens_input,
+            tokens_output=self.tokens_output + other.tokens_output,
+            memory_operations=self.memory_operations + other.memory_operations,
+            cost_estimate= self.cost_estimate + other.cost_estimate
+        )
+
+
+
+class AgentResponse(BaseModel):
+    """class for an agent response"""
+    messages: list[Message] = Field(default_factory=list)
+    usage: AgentUsage = Field(description="The total usage that the agent consumed")
+    source: str = Field(description="The Agent that produced the final response")
+    start_time: datetime = Field(description="When the agent started generating a response")
+    end_time: datetime = Field(description="When the agent response finished generating", default_factory=datetime.now)
+    finish_reason: str = Field(description="Why the agent finished")
 
 class BaseAgent(ABC):
     def __init__(
@@ -51,27 +81,32 @@ class BaseAgent(ABC):
         self.memory: BaseMemory = memory or ListMemory()
         self.model = model
         self.available_tools = available_tools
-        self.context: AgentContext = context or AgentContext()
         self.cancellation_token = cancellation_token or CancellationToken()
 
     @abstractmethod
-    async def run(self, task: str | Message | list[Message], user_task: str) -> AgentContext:
+    async def run(self, task: str | Message | list[Message], user_task: str) -> AgentResponse:
         pass
 
     @abstractmethod
-    async def run_stream(self, task: str | Message | list[Message], user_task: str | None) -> AsyncGenerator[Message]:
+    async def run_stream(self, task: str | Message | list[Message], user_task: str | None) -> AsyncGenerator[Message, AgentResponse]:
         pass
 
     async def _execute_tool_call(self, called_tool: ToolCall) -> ToolMessage:
         for tool in self.available_tools:
             if tool.get_name() == called_tool.name:
-                print(f"Trying to execute tool {tool.get_name()}...")
+                logger.info(
+                    "Agent '%s' executing tool '%s' with arguments: %s",
+                    self.name,
+                    tool.get_name(),
+                    called_tool.arguments,
+                )
                 try:
                     result = await tool.execute_tool(**called_tool.arguments)
-                    print(
-                        f"[yellow]\nExecuted tool '{tool.get_name()}' successfully. "
-                        f"Result: {result}. "
-                        f"arguments: {called_tool.arguments}[/yellow]"
+                    logger.info(
+                        "Agent '%s' executed tool '%s' successfully. Result: %s",
+                        self.name,
+                        tool.get_name(),
+                        result,
                     )
                     return ToolMessage(
                         tool_name=tool.get_name(),
@@ -79,24 +114,41 @@ class BaseAgent(ABC):
                         result=str(result),
                         tool_call=called_tool,
                         success=True,
-                        tool_call_id=called_tool.id,
                     )
                 except ToolExecutionError as e:
-                    print(f"[red][bold]\nToolExecutionError: {e!s}[/red][/bold]")
+                    logger.error(
+                        "Agent '%s' tool '%s' failed with ToolExecutionError: %s",
+                        self.name,
+                        tool.get_name(),
+                        e,
+                        exc_info=True,
+                    )
                     return ToolMessage(
                         tool_name=tool.get_name(),
                         source=self.name,
                         result=f"ToolExecutionError: {e!s}",
-                        tool_call_id=called_tool.id,
                         success=False,
+                        tool_call=called_tool,
                     )
-        raise ValueError(f"Unknown tool: {called_tool.name}")
+        logger.warning(
+            "Agent '%s' attempted to execute unknown tool '%s' with arguments: %s",
+            self.name,
+            called_tool.name,
+            called_tool.arguments,
+        )
+        return ToolMessage(
+            tool_name=called_tool.name,
+            source=self.name,
+            result=f"ERROR: No tool named {called_tool.name}",
+            success=False,
+            tool_call=called_tool,
+        )
 
 
 SYSTEM_PROMPT = "You are a helpful assistant. Use tools when appropriate."
 
 
-class BasicAgent(BaseAgent):
+class Agent(BaseAgent):
     def __init__(
         self, 
         name: str, 
@@ -106,7 +158,8 @@ class BasicAgent(BaseAgent):
         description: str, 
         context: AgentContext | None = None, 
         cancellation_token: CancellationToken | None = None, 
-        memory: BaseMemory | None = None
+        memory: BaseMemory | None = None,
+        max_allowed_empty_responses: int = 5
     ) -> None:
         super().__init__(
             name, 
@@ -118,6 +171,15 @@ class BasicAgent(BaseAgent):
             cancellation_token, 
             memory
         )
+        self.max_allowed_empty_responses = max_allowed_empty_responses
+        self.memory_operations: int = 0
+        logger.debug(
+            "Initialized Agent '%s' (model=%s, tools=%s, max_allowed_empty_responses=%s)",
+            self.name,
+            getattr(self.model, "model", type(self.model).__name__),
+            [tool.get_name() for tool in self.available_tools],
+            self.max_allowed_empty_responses,
+        )
 
 
     async def _prepare_llm_messages(self, task_messages: list[Message], user_task: str | None) -> AgentContext:
@@ -126,203 +188,185 @@ class BasicAgent(BaseAgent):
         Parameters:
             task_messages: `list[Message]` the task messages. They come from the user directly so it it not AgentContext yet
         """
+        logger.debug(
+            "Agent '%s' preparing LLM context (task_messages=%d, user_task_provided=%s)",
+            self.name,
+            len(task_messages),
+            bool(user_task),
+        )
         system_content = self.instructions
         context_for_next_execution: AgentContext = AgentContext(messages=[])
         context_for_next_execution.append_multiple_messages(messages=task_messages)
         if user_task:
+            logger.debug("Agent '%s' querying long-term memory for user task.", self.name)
             context: list[str] = await self.memory.query(
                 query=user_task
             )
-            #print("tried executing long term memory retrieval")
             if context:
                 system_content += f"\n\nRelevant context:\n{'\n'.join(context)}"
-        return AgentContext(
+                self.memory_operations += 1
+                logger.info(
+                    "Agent '%s' retrieved %d memory item(s) for task context.",
+                    self.name,
+                    len(context),
+                )
+            else:
+                logger.debug("Agent '%s' found no relevant memory items for task context.", self.name)
+        prepared_context = AgentContext(
             messages=[
                 SystemMessage(content=system_content),
                 *context_for_next_execution.messages
             ]
         )
-
-    async def run(self, task: str | Message | list[Message], user_task: str) -> AgentContext:
-        current_context = await self._prepare_llm_messages(Message.to_message_list(task), user_task=user_task)
-
-        print(f"[red]Task: {task}[/red]")
-
-        try:
-            while True:
-                self.cancellation_token.check_cancellation()
-
-                response: ChatCompletionResponse = await self.model.create(
-                    current_context.messages,
-                    tools=self.available_tools,
-                    cancellation_token=self.cancellation_token,
-                    output_format=None
-                )
-
-                self.cancellation_token.check_cancellation()
-
-                if not response.response_message and not response.tool_calls:
-                    continue
-
-                assistant_message = AssistantMessage(
-                    content=response.response_message,
-                    tool_calls=response.tool_calls,
-                    source=self.name
-                )
-                current_context.append_message(assistant_message)
-
-                print("\n[green]Model response:[/green]")
-                print(response)
-
-                if response.tool_calls:
-                    tools_to_execute = [
-                        asyncio.create_task(
-                            self._execute_tool_call(called_tool)
-                        )
-                        for called_tool in response.tool_calls
-                    ]
-
-                    tools_future = asyncio.gather(*tools_to_execute)
-                    cancellation_task = asyncio.create_task(
-                        self.cancellation_token.wait_for_cancellation(),
-                        name="cancellation-waiter",
-                    )
-
-                    try:
-                        done, pending = await asyncio.wait(
-                            [tools_future, cancellation_task],
-                            return_when=asyncio.FIRST_COMPLETED,
-                        )
-
-                        if cancellation_task in done:
-                            for tool_task in tools_to_execute:
-                                if not tool_task.done():
-                                    tool_task.cancel()
-
-                            await asyncio.gather(
-                                *tools_to_execute,
-                                return_exceptions=True,
-                            )
-
-                            cancellation_task.result()
-
-                        tool_call_results = tools_future.result()
-                        current_context.append_multiple_messages(
-                            tool_call_results
-                        )
-
-                    finally:
-                        if not cancellation_task.done():
-                            cancellation_task.cancel()
-
-                        await asyncio.gather(
-                            cancellation_task,
-                            return_exceptions=True,
-                        )
-
-                else:
-                    self.context.append_multiple_messages(
-                        current_context.messages[len(self.context.messages):]
-                    )
-                    return self.context
-
-        except OperationCancelled:
-            raise
-
-
-    async def consume_stream(self, context: list[Message]) -> ChatCompletionResponse:
-        response_chunks: list[ChatCompletionResponseChunk] = []
-        response_stream: AsyncGenerator[ChatCompletionResponseChunk] = (
-            self.model.create_stream(
-                messages=context,
-                tools=self.available_tools,
-                cancellation_token=self.cancellation_token,
-            )
+        logger.debug(
+            "Agent '%s' prepared LLM context with %d message(s).",
+            self.name,
+            len(prepared_context.messages),
         )
-        async for chunk in response_stream:
-            response_chunks.append(chunk)
-            if chunk.response_chunk is not None:
-                #print(chunk.response_chunk, end="")
-                pass
-            if chunk.tool_call is not None:
-                print(
-                    f"\n TOOL CALL: {chunk.tool_call.name} with arguemnts: {chunk.tool_call.arguments} \n"
-                )
+        return prepared_context
 
-        response: ChatCompletionResponse = await self.model.build_response_message(
-            response_chunks=response_chunks,
+    async def run(self, task: str | Message | list[Message], user_task: str) -> AgentResponse:
+        """
+        Method that calls `run_stream`, consumes the stream and returns the final AgentResponse
+        """
+        logger.info("Agent '%s' starting run()", self.name)
+        last_agent_response = None
+        async for event in self.run_stream(task=task, user_task=user_task):
+            last_agent_response = event # the last one will be the final AgentResponse
+        logger.info("Agent '%s' finished run()", self.name)
+        return last_agent_response
+
+
+    async def obtain_response(self, context: list[Message], output_format: type[BaseModel] | None) -> ChatCompletionResponse:
+        logger.debug(
+            "Agent '%s' requesting LLM response (messages=%d, tools=%d, structured_output=%s)",
+            self.name,
+            len(context),
+            len(self.available_tools),
+            output_format is not None,
         )
-        return response
-
-    async def obtain_response(self, context: list[Message]) -> ChatCompletionResponse:
-        streaming_task = asyncio.create_task(
-            self.consume_stream(context=context), name="stream-consumer"
+        llm_call = asyncio.create_task(
+            self.model.create(
+                messages=context, 
+                tools=self.available_tools, 
+                cancellation_token=self.cancellation_token, 
+                output_format=output_format
+            ), 
+            name="llm-call"
         )
         cancellation_task = asyncio.create_task(
             self.cancellation_token.wait_for_cancellation(),
             name="cancellation-waiter",
         )
 
-        done, pending = await asyncio.wait(
-            [streaming_task, cancellation_task],
+        done, _ = await asyncio.wait(
+            [llm_call, cancellation_task],
             return_when=asyncio.FIRST_COMPLETED,
         )
 
         if cancellation_task in done:
-            streaming_task.cancel()
-            await asyncio.gather(streaming_task, return_exceptions=True)
+            logger.info("Agent '%s' cancellation detected while waiting for LLM response; cancelling LLM call.", self.name)
+            llm_call.cancel()
+            await asyncio.gather(llm_call, return_exceptions=True)
             cancellation_task.result()  # Propagates OperationCancelled
+        else:
+            cancellation_task.cancel()
 
-        return streaming_task.result()
+        response = llm_call.result()
+        logger.debug(
+            "Agent '%s' received LLM response (stop_reason=%s, tool_calls=%d, has_content=%s, structured_output=%s)",
+            self.name,
+            response.stop_reason,
+            len(response.tool_calls or []),
+            bool(response.response_message),
+            response.structured_output is not None,
+        )
+        return response
 
-    async def run_stream(self, task: str | Message | list[Message], user_task: Message) -> AsyncGenerator[Message]:
+    async def run_stream(self, task: str | Message | list[Message], user_task: str | None, output_format: type[BaseModel] | None = None) -> AsyncGenerator[Message | AgentResponse]:
         """
         Runs the agent with with task as context (the `instructions` will be at the very beginning of what the agent receives.)
         the `user_task` refers to the task from the user to the agent, which is used for RAG / long-term memory retrieval
         """
+        logger.info(
+            "Agent '%s' starting run_stream (user_task_provided=%s, structured_output=%s)",
+            self.name,
+            bool(user_task),
+            output_format is not None,
+        )
+        self.memory_operations: int = 0
         current_context = await self._prepare_llm_messages(Message.to_message_list(task), user_task=user_task)
-        formatted_messages = [
-            m.model_copy(update={"content": m.content[:100]})
-            if getattr(m, "content", None)
-            else m
-            for m in current_context.messages
-        ]
-        #print(f"Current context: {formatted_messages}")
-
-        formatted_messages = [
-            m.model_copy(update={"content": m.content[:100]})
-            if getattr(m, "content", None)
-            else m
-            for m in self.context.messages
-        ]
+        start_time: datetime = datetime.now()
         empty_response_amount = 0
+        finish_reason: str = "Unknown"
+        tokens_input: int = 0
+        tokens_output: int = 0
+        llm_calls: int = 0
+        tool_calls: int = 0
         try:
             while True:
+                # check cancellation at the begin of the loop
                 self.cancellation_token.check_cancellation()
-                response: ChatCompletionResponse = await self.obtain_response(
-                    context=current_context.messages
+                logger.debug(
+                    "Agent '%s' starting LLM iteration %d (context_messages=%d)",
+                    self.name,
+                    llm_calls + 1,
+                    len(current_context.messages),
+                )
+                response: ChatCompletionResponse = await self.obtain_response( # TODO: Rewrite this to use async for, obtain_response should yield the output tokens
+                    context=current_context.messages, output_format=output_format
+                )
+                llm_calls += 1
+                finish_reason = response.stop_reason
+                tokens_input += response.usage.tokens_input or 0
+                tokens_output += response.usage.tokens_output or 0
+                logger.info(
+                    "Agent '%s' LLM iteration %d completed (stop_reason=%s, tool_calls=%d, tokens_in=%s, tokens_out=%s)",
+                    self.name,
+                    llm_calls,
+                    finish_reason,
+                    len(response.tool_calls or []),
+                    response.usage.tokens_input,
+                    response.usage.tokens_output,
                 )
                 self.cancellation_token.check_cancellation()  # check cancellation token after model replied
-                if not response.response_message and not response.tool_calls:
+                if not response.response_message and not response.tool_calls and not response.structured_output:
                     empty_response_amount += 1
-                    if empty_response_amount > 5:
-                        print(
-                            "The model returned an empty response during 5 iterations, cancelling"
+                    logger.warning(
+                        "Agent '%s' received empty model response (%d/%d).",
+                        self.name,
+                        empty_response_amount,
+                        self.max_allowed_empty_responses,
+                    )
+                    if empty_response_amount > self.max_allowed_empty_responses:
+                        logger.error(
+                            "Agent '%s' exceeded max allowed empty responses (%d); cancelling run.",
+                            self.name,
+                            self.max_allowed_empty_responses,
                         )
                         raise OperationCancelled()
+                empty_response_amount = 0
                 model_response = AssistantMessage(
                     content=response.response_message, tool_calls=response.tool_calls, source=self.name
                 )
                 current_context.append_message(model_response)
-                self.context.append_message(
-                    model_response
-                )  # update message_history when the message is there cause we don't know which message will be the last
                 yield model_response
                 if (
-                    response.response_message and not response.tool_calls
+                    (response.structured_output or response.response_message) and not response.tool_calls
                 ):  # the model has the final answer, it already got yielded
+                    logger.info(
+                        "Agent '%s' produced final response (llm_calls=%d, tool_calls=%d).",
+                        self.name,
+                        llm_calls,
+                        tool_calls,
+                    )
                     break
                 if response.tool_calls:
+                    logger.info(
+                        "Agent '%s' scheduling %d tool call(s).",
+                        self.name,
+                        len(response.tool_calls),
+                    )
                     tools_to_execute: list[asyncio.Task[ToolMessage]] = [
                         asyncio.create_task(self._execute_tool_call(called_tool))
                         for called_tool in response.tool_calls
@@ -343,6 +387,7 @@ class BasicAgent(BaseAgent):
                             )
 
                             if cancellation_task in done:
+                                logger.info("Agent '%s' cancellation detected while waiting for tool results.", self.name)
                                 cancellation_task.result()  # Raises OperationCancelled
 
                             # Process whichever tool tasks have finished.
@@ -352,19 +397,25 @@ class BasicAgent(BaseAgent):
                                 pending_tools.remove(tool_task)
 
                                 tool_call_result = tool_task.result()
+                                tool_calls += 1
 
+                                if tool_call_result is None:
+                                    logger.warning("Agent '%s' tool call task returned None: %s", self.name, tool_task)
+                                else:
+                                    logger.info(
+                                        "Agent '%s' tool call completed (tool=%s, success=%s).",
+                                        self.name,
+                                        tool_call_result.tool_name,
+                                        tool_call_result.success,
+                                    )
                                 current_context.append_message(tool_call_result)
-                                if tool_call_result is not None:
-                                    self.context.append_message(
-                                        tool_call_result
-                                    )  # append the tool call result immediately to this agents context cause we don't know when it will be the last turn
-
-                                yield tool_call_result
+                                yield tool_call_result 
 
                     finally:
                         # Cancel any tools still running if cancellation or an error occurs.
                         for tool_task in tools_to_execute:
                             if not tool_task.done():
+                                logger.debug("Agent '%s' cancelling pending tool task: %s", self.name, tool_task.get_name())
                                 tool_task.cancel()
 
                         await asyncio.gather(
@@ -379,8 +430,37 @@ class BasicAgent(BaseAgent):
                             cancellation_task,
                             return_exceptions=True,
                         )
+            
         except OperationCancelled:
+            logger.info("Agent '%s' run cancelled; resetting cancellation token.", self.name)
             self.cancellation_token.reset_cancellation()
+            raise
+
+        else:
+            agent_response = AgentResponse(
+                messages=current_context.messages,
+                source=self.name,
+                usage=AgentUsage(
+                    llm_calls=llm_calls,
+                    tokens_input=tokens_input,
+                    tokens_output=tokens_output,
+                    tool_calls=tool_calls,
+                    memory_operations=self.memory_operations,
+                ),
+                start_time=start_time,
+                finish_reason=finish_reason,
+            )
+            logger.info(
+                "Agent '%s' run completed (finish_reason=%s, llm_calls=%d, tool_calls=%d, tokens_in=%d, tokens_out=%d, memory_ops=%d)",
+                self.name,
+                agent_response.finish_reason,
+                agent_response.usage.llm_calls,
+                agent_response.usage.tool_calls,
+                agent_response.usage.tokens_input,
+                agent_response.usage.tokens_output,
+                agent_response.usage.memory_operations,
+            )
+            yield agent_response
 
 
 async def main():
@@ -389,9 +469,10 @@ async def main():
     cancellation_token = CancellationToken()
     loop: AbstractEventLoop = asyncio.get_running_loop()
     loop.add_signal_handler(signal.SIGINT, cancellation_token.set_cancellation)
-    agent = BasicAgent(
+    agent = Agent(
         name="agent",
         model=model,
+        description="test agent",
         instructions=SYSTEM_PROMPT,
         available_tools=[
             Tool(description="Calculate simple math", to_exec=math_tool),
@@ -417,7 +498,8 @@ async def main():
             await agent.memory.add(content=task.removeprefix("/remember"))
             print(f"Writing {task.removeprefix('/remember')} to memory.")
             continue
-        print(await agent.run(task))
+        async for event in agent.run_stream(task, task):
+            print(event)
 
 
 if __name__ == "__main__":
