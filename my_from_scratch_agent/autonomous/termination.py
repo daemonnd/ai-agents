@@ -3,23 +3,9 @@ from collections.abc import Callable
 from itertools import chain
 from typing import Literal
 
-from pydantic import BaseModel, Field
-
+from my_from_scratch_agent.autonomous.types._orchestrator import StopMessage
 from my_from_scratch_agent.messages import AssistantMessage, Message
 
-
-class StopMessage(BaseModel):
-    reason: str = Field(description="The reason why the orchestration loop should be terminated")
-    source: str = Field(description="What termination condition(s) caused the termination")
-
-    def __add__(self, other: StopMessage):
-        
-        if not isinstance(other, StopMessage):
-            raise TypeError(f"Expected {other} to be a StopMessage, not {other.__class__.__name__}")
-        return StopMessage(
-            reason=f"Reason of {self.source}: {self.reason}, Reason of {other.source}: {other.reason}",
-            source=f"{self.source}, {other.source}",
-        )
 
 class BaseTermination(ABC):
     def __init__(self) -> None:

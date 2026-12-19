@@ -16,6 +16,10 @@ from openai.types.shared_params import ResponseFormatJSONSchema
 from pydantic import BaseModel
 from rich import print
 
+from my_from_scratch_agent.autonomous.types import (
+    ChatCompletionResponse,
+    ChatCompletionResponseChunk,
+)
 from my_from_scratch_agent.cancellation import CancellationToken
 from my_from_scratch_agent.messages import Message, SystemMessage, UserMessage
 from my_from_scratch_agent.tools import Tool, ToolCall, ToolNotFoundError
@@ -23,28 +27,6 @@ from my_from_scratch_agent.tools import Tool, ToolCall, ToolNotFoundError
 logger = getLogger(__name__)
 
 
-class LLMUsage(BaseModel):
-    tokens_input: int
-    tokens_output: int
-
-
-class ChatCompletionResponse(BaseModel):
-    response_message: str
-    model_parameters: dict
-    tool_calls: list[ToolCall] = []
-    usage: LLMUsage | None
-    model: str
-    stop_reason: str
-    structured_output: BaseModel | None = None
-
-
-class ChatCompletionResponseChunk(BaseModel):
-    tool_call: ToolCall | None
-    response_chunk: str | None
-    stop_reason: str | None
-    usage: LLMUsage | None
-    model: str
-    model_parameters: dict
 
 
 class BaseChatCompletionClient(ABC):
@@ -62,7 +44,7 @@ class BaseChatCompletionClient(ABC):
         cancellation_token: CancellationToken,
         output_format: type[BaseModel] | None,
         model_parameters: dict[str, Any] = {},
-    ) -> ChatCompletionResponse:
+    ) -> ChatCompletionResponseChunk:
         pass
 
     @abstractmethod

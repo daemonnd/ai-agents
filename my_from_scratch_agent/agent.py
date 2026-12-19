@@ -1,19 +1,16 @@
+
 import asyncio
 import logging
 import signal
 from abc import ABC, abstractmethod
-from asyncio import AbstractEventLoop
 from collections.abc import AsyncGenerator
 from datetime import datetime
 
-from pydantic import BaseModel, Field
-from rich import print
-
-from my_from_scratch_agent.autonomous.termination import StopMessage
+from my_from_scratch_agent.autonomous.types._agent import AgentResponse
+from my_from_scratch_agent.autonomous.types._llm import ChatCompletionResponse
 from my_from_scratch_agent.cancellation import CancellationToken, OperationCancelled
 from my_from_scratch_agent.chat_completion_client import (
     BaseChatCompletionClient,
-    ChatCompletionResponse,
     OllamaChatCompletionClient,
 )
 from my_from_scratch_agent.context import AgentContext
@@ -35,26 +32,6 @@ from my_from_scratch_agent.tools import (
 
 logger = logging.getLogger(__name__)
 
-class AgentUsage(BaseModel):
-    llm_calls: int
-    tokens_input: int
-    tokens_output: int
-    tool_calls: int = 0
-    memory_operations: int = 0
-    cost_estimate: float = 0
-
-
-
-class AgentResponse(BaseModel):
-    """class for an agent response"""
-    messages: list[Message] = Field(default_factory=list)
-    usage: AgentUsage = Field(description="The total usage that the agent consumed")
-    name: str = Field(description="The name of the agent")
-    # uses start_time and end_time so it is clear when it ran, 
-    # duration or end time alone are not able to provide this
-    start_time: datetime = Field(description="When the agent started / got the task") 
-    end_time: datetime = Field(description="When the agent response finished generating", default_factory=datetime.now)
-    stop_message: StopMessage = Field(description="Why the agent replied and did not continue")
 
 class BaseAgent(ABC):
     def __init__(
@@ -461,7 +438,7 @@ async def main():
     model = OllamaChatCompletionClient()
     context = AgentContext()
     cancellation_token = CancellationToken()
-    loop: AbstractEventLoop = asyncio.get_running_loop()
+    loop: asyncio.AbstractEventLoop = asyncio.get_running_loop()
     loop.add_signal_handler(signal.SIGINT, cancellation_token.set_cancellation)
     agent = Agent(
         name="agent",
