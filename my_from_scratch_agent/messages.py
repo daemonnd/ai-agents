@@ -51,7 +51,7 @@ class Message(BaseModel):
                 result.append(
                     {
                         "role": "tool",
-                        "tool_call_id": message.tool_call_id,
+                        "tool_call_id": message.tool_call.id,
                         "content": message.result,
                     }
                 )
@@ -76,6 +76,6 @@ class AssistantMessage(Message):
 
 class ToolMessage(Message):
     tool_name: str
-    tool_call_id: str
     result: str
     success: bool
+    tool_call: ToolCall
