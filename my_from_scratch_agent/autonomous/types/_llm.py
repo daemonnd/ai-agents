@@ -1,5 +1,7 @@
 
-from pydantic import BaseModel
+from datetime import datetime
+
+from pydantic import BaseModel, Field
 
 from my_from_scratch_agent.tools import ToolCall
 
@@ -10,6 +12,8 @@ class LLMUsage(BaseModel):
 
 
 class ChatCompletionResponse(BaseModel):
+    start_time: datetime = Field(description="When the model started generating")
+    end_time: datetime = Field(description="When the llm finished generating", default_factory=datetime.now)
     response_message: str
     model_parameters: dict
     tool_calls: list[ToolCall] = []

@@ -3,6 +3,7 @@ from datetime import datetime
 
 from pydantic import BaseModel, Field
 
+from my_from_scratch_agent.autonomous.types._llm import ChatCompletionResponse
 from my_from_scratch_agent.messages import Message
 
 
@@ -17,6 +18,7 @@ class AgentUsage(BaseModel):
 
 class AgentResponse(BaseModel):
     """class for an agent response"""
+    chat_completion_responses: list[ChatCompletionResponse] = Field(default_factory=list)
     messages: list[Message] = Field(default_factory=list)
     usage: AgentUsage = Field(description="The total usage that the agent consumed")
     name: str = Field(description="The name of the agent")

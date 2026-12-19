@@ -3,6 +3,7 @@ import json
 from abc import ABC, abstractmethod
 from asyncio import Task
 from collections.abc import AsyncGenerator
+from datetime import datetime
 from logging import getLogger
 from typing import Any, cast
 
@@ -16,9 +17,10 @@ from openai.types.shared_params import ResponseFormatJSONSchema
 from pydantic import BaseModel
 from rich import print
 
-from my_from_scratch_agent.autonomous.types import (
+from my_from_scratch_agent.autonomous.types._llm import (
     ChatCompletionResponse,
     ChatCompletionResponseChunk,
+    LLMUsage,
 )
 from my_from_scratch_agent.cancellation import CancellationToken
 from my_from_scratch_agent.messages import Message, SystemMessage, UserMessage
@@ -44,7 +46,7 @@ class BaseChatCompletionClient(ABC):
         cancellation_token: CancellationToken,
         output_format: type[BaseModel] | None,
         model_parameters: dict[str, Any] = {},
-    ) -> ChatCompletionResponseChunk:
+    ) -> ChatCompletionResponse:
         pass
 
     @abstractmethod
@@ -104,6 +106,7 @@ class OllamaChatCompletionClient(BaseChatCompletionClient):
             output_format: type[BaseModel] | None = None,
             model_parameters: dict[str, Any] | None = None,
         ) -> ChatCompletionResponse:
+            start_time: datetime = datetime.now()
             model_params: dict[str, Any] = model_parameters or {}
             open_ai_tools: list[dict] = []
             for tool in tools:
@@ -159,6 +162,7 @@ class OllamaChatCompletionClient(BaseChatCompletionClient):
 
             if not output_format:
                 return ChatCompletionResponse(
+                    start_time=start_time,
                     response_message=response_message,
                     model_parameters=model_params,
                     tool_calls=tool_calls,
@@ -175,6 +179,7 @@ class OllamaChatCompletionClient(BaseChatCompletionClient):
                 )
 
                 return ChatCompletionResponse(
+                    start_time=start_time,
                     response_message=response_message,
                     structured_output=structured_output,
                     model_parameters=model_params,

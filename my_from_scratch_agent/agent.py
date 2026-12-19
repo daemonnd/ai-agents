@@ -6,7 +6,9 @@ from abc import ABC, abstractmethod
 from collections.abc import AsyncGenerator
 from datetime import datetime
 
-from my_from_scratch_agent.autonomous.types._agent import AgentResponse
+from pydantic import BaseModel
+
+from my_from_scratch_agent.autonomous.types._agent import AgentResponse, AgentUsage
 from my_from_scratch_agent.autonomous.types._llm import ChatCompletionResponse
 from my_from_scratch_agent.cancellation import CancellationToken, OperationCancelled
 from my_from_scratch_agent.chat_completion_client import (
@@ -254,7 +256,12 @@ class Agent(BaseAgent):
         )
         return response
 
-    async def run_stream(self, task: str | Message | list[Message], user_task: str | None, output_format: type[BaseModel] | None = None) -> AsyncGenerator[Message | AgentResponse]:
+    async def run_stream(
+            self, 
+            task: str | Message | list[Message], 
+            user_task: str | None, 
+            output_format: type[BaseModel] | None = None
+        ) -> AsyncGenerator[Message | AgentResponse]:
         """
         Runs the agent with with task as context (the `instructions` will be at the very beginning of what the agent receives.)
         the `user_task` refers to the task from the user to the agent, which is used for RAG / long-term memory retrieval
@@ -267,6 +274,7 @@ class Agent(BaseAgent):
         )
         self.memory_operations: int = 0
         current_context = await self._prepare_llm_messages(Message.to_message_list(task), user_task=user_task)
+        chat_completions_responses: list[ChatCompletionResponse] = []
         start_time: datetime = datetime.now()
         empty_response_amount = 0
         finish_reason: str = "Unknown"
@@ -321,6 +329,7 @@ class Agent(BaseAgent):
                     content=response.response_message, tool_calls=response.tool_calls, source=self.name
                 )
                 current_context.append_message(model_response)
+                chat_completions_responses.append(response)
                 yield model_response
                 if (
                     (response.structured_output or response.response_message) and not response.tool_calls
@@ -380,6 +389,7 @@ class Agent(BaseAgent):
                                         tool_call_result.success,
                                     )
                                 current_context.append_message(tool_call_result)
+                                # no need to append response
                                 yield tool_call_result 
 
                     finally:
@@ -411,6 +421,7 @@ class Agent(BaseAgent):
             agent_response = AgentResponse(
                 name=self.name,
                 messages=current_context.messages,
+                chat_completion_responses=chat_completions_responses,
                 usage=AgentUsage(
                     llm_calls=llm_calls,
                     tokens_input=tokens_input,
@@ -419,12 +430,12 @@ class Agent(BaseAgent):
                     memory_operations=self.memory_operations,
                 ),
                 start_time=start_time,
-                stop_message=StopMessage(source=finish_reason, reason=f"Last agent finished with stop reason {finish_reason}")
+                finish_reason=finish_reason
             )
             logger.info(
                 "Agent '%s' run completed (finish_reason=%s, llm_calls=%d, tool_calls=%d, tokens_in=%d, tokens_out=%d, memory_ops=%d)",
                 self.name,
-                agent_response.stop_message.source,
+                finish_reason,
                 agent_response.usage.llm_calls,
                 agent_response.usage.tool_calls,
                 agent_response.usage.tokens_input,
