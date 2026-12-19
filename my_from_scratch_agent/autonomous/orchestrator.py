@@ -321,6 +321,7 @@ If the task only takes 2 or 3 steps, that is fine.
         )
         
 
+        execution_plan = None # initialize it with None so we don't get a ValueError later in the case it fails
         for i in range(self.max_retries):
             logger.info("Planning attempt %d/%d: requesting execution plan from LLM", i + 1, self.max_retries)
             try:
@@ -354,8 +355,10 @@ The Generated Model is not correct, please make it correctly this time
                 for idx, step in enumerate(execution_plan.steps):
                     logger.info("Planned step %d: agent='%s' task='%s'", idx, step.agent, step.task[:80] + ("..." if len(step.task) > 80 else ""))
                 yield execution_plan
-        logger.error("Execution plan generation failed after %d attempt(s)", self.max_retries)
-        raise AgentExecutionError(f"Failed to generate execution plan, max retries {self.max_retries} exhausted, messages: {messages}")
+                break
+        if not execution_plan:
+            logger.error("Execution plan generation failed after %d attempt(s)", self.max_retries)
+            raise AgentExecutionError(f"Failed to generate execution plan, max retries {self.max_retries} exhausted, messages: {messages}")
 
 
     async def validate_result(
