@@ -8,6 +8,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, ValidationError
 
+from my_from_scratch_agent import log_config  # noqa: F401
 from my_from_scratch_agent.agent import Agent, BaseAgent
 from my_from_scratch_agent.autonomous.base_orchestrator import BaseOrchestrator
 from my_from_scratch_agent.autonomous.errors import (
@@ -20,12 +21,13 @@ from my_from_scratch_agent.autonomous.termination import (
     TextMentionTermination,
 )
 from my_from_scratch_agent.autonomous.types._agent import AgentResponse
+from my_from_scratch_agent.autonomous.types._llm import ChatCompletionResponse
+from my_from_scratch_agent.autonomous.types._orchestrator import OrchestratorResponse
 from my_from_scratch_agent.cancellation import CancellationToken
 from my_from_scratch_agent.chat_completion_client import (
     BaseChatCompletionClient,
     OllamaChatCompletionClient,
 )
-from my_from_scratch_agent.context import AgentContext
 from my_from_scratch_agent.messages import (
     AssistantMessage,
     Message,
@@ -265,7 +267,7 @@ class PlanBasedOrchestrator(BaseOrchestrator):
 
 
 
-    async def generate_execution_plan(self) -> ExecutionPlan:
+    async def generate_execution_plan(self) -> AsyncGenerator[ChatCompletionResponse | ExecutionPlan]:
         user_task = self.extract_user_task(self.task)
         messages = []
         logger.info("Starting execution plan generation (max_retries=%d)", self.max_retries)
@@ -328,6 +330,7 @@ If the task only takes 2 or 3 steps, that is fine.
                     cancellation_token=CancellationToken(),
                     output_format=ExecutionPlan
                 )
+                yield response
                 if response.structured_output:
                     execution_plan = response.structured_output
                 else:
@@ -350,7 +353,7 @@ The Generated Model is not correct, please make it correctly this time
                 logger.info("Planning attempt %d/%d succeeded: generated %d step(s)", i + 1, self.max_retries, len(execution_plan.steps))
                 for idx, step in enumerate(execution_plan.steps):
                     logger.info("Planned step %d: agent='%s' task='%s'", idx, step.agent, step.task[:80] + ("..." if len(step.task) > 80 else ""))
-                return execution_plan
+                yield execution_plan
         logger.error("Execution plan generation failed after %d attempt(s)", self.max_retries)
         raise AgentExecutionError(f"Failed to generate execution plan, max retries {self.max_retries} exhausted, messages: {messages}")
 
@@ -468,11 +471,15 @@ and what could be improved to mark it as completed.
 
 
     
-    async def run_stream(self, task: str | Message | list[Message]) -> AsyncGenerator[Message | AgentResponse]:
+    async def run_stream(self, task: str | Message | list[Message]) -> AsyncGenerator[Message | ChatCompletionResponse | AgentResponse | OrchestratorResponse]:
         logger.info("Starting PlanBasedOrchestrator run")
         self.task = task
         # generate the plan from the task before the loop starts
-        self.execution_plan: ExecutionPlan = await self.generate_execution_plan()  # it will not return None, because there is no return path for None
+        async for response in self.generate_execution_plan(): # it will not return None, because there is no return path for None
+            if isinstance(response, ExecutionPlan):
+                self.execution_plan = response
+            else:
+                yield response
         self.execution_state = self.ExecutionState.from_plan(self.execution_plan)
         yield AssistantMessage(
             source="orchestrator_agent",
@@ -663,7 +670,6 @@ async def main():
         cancellation_token=CancellationToken(),
         instructions="You are a professional writer of short articles",
         available_tools=[],
-        context=AgentContext()
     )
     critic = Agent(
         model=chat_completion_client,
@@ -680,7 +686,6 @@ async def main():
 
         ),
         available_tools=[],
-        context=AgentContext()
     )
     researcher = Agent(
         model=chat_completion_client,
@@ -700,7 +705,7 @@ async def main():
         max_iterations=50,
         llm_client=chat_completion_client
     )
-    async for event in orchestrator.run_stream(task="Write a short article about the benefits of local AI"):
+    async for event in orchestrator.run_stream(task="Write a 100 word article about the benefits of local AI"):
         formatted_event = (
             event.model_copy(update={"content": event.content[:100]})
             if getattr(event, "content", None)

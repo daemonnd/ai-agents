@@ -1,14 +1,16 @@
 import logging
-import time
 from abc import ABC, abstractmethod
 from collections.abc import AsyncGenerator
 from datetime import datetime
 
 from my_from_scratch_agent.agent import BaseAgent
 from my_from_scratch_agent.autonomous.errors import AgentNotFoundError, NoNextAgentError
-from my_from_scratch_agent.autonomous.termination import BaseTermination
-from my_from_scratch_agent.autonomous.types._agent import AgentResponse, AgentUsage
-from my_from_scratch_agent.autonomous.types._orchestrator import StopMessage
+from my_from_scratch_agent.autonomous.termination import BaseTermination, StopMessage
+from my_from_scratch_agent.autonomous.types._agent import AgentResponse
+from my_from_scratch_agent.autonomous.types._llm import ChatCompletionResponse
+from my_from_scratch_agent.autonomous.types._orchestrator import (
+    OrchestratorResponse,
+)
 from my_from_scratch_agent.messages import Message, UserMessage
 
 logger = logging.getLogger(__name__)
@@ -47,6 +49,7 @@ class BaseOrchestrator(ABC):
         self.max_iterations = max_iterations
         self.iterations_passed = 0
         self.shared_context: list[Message] = []
+        self.agent_responses: list[AgentResponse] = []
     @abstractmethod
     async def select_next_agent(self, task: list[Message], previous_messages_summary: list[Message] | None, last_result: dict[str, list[Message]] | None, previous_agent: BaseAgent | None) -> BaseAgent:
         pass
@@ -79,7 +82,7 @@ class BaseOrchestrator(ABC):
         self.termination.reset()
         self.iterations_passed = 0
 
-    async def execute_agent(self, agent: BaseAgent, messages: list[Message]) -> AsyncGenerator[Message]:
+    async def execute_agent(self, agent: BaseAgent, messages: list[Message]) -> AsyncGenerator[Message | AgentResponse]:
         async for message in agent.run_stream(messages, user_task=self.user_task):
             yield message
 
@@ -105,7 +108,7 @@ class BaseOrchestrator(ABC):
             return None
 
         raise TypeError(f"Unsupported task type: {type(task).__name__}")
-    async def run_stream(self, task: str | Message | list[Message]) -> AsyncGenerator[Message | AgentResponse]:
+    async def run_stream(self, task: str | Message | list[Message]) -> AsyncGenerator[Message | ChatCompletionResponse | AgentResponse | OrchestratorResponse]:
         logger.debug("Starting orchestration loop")
         self.user_task = self.extract_user_task(task)
         self.task = task
@@ -139,13 +142,17 @@ class BaseOrchestrator(ABC):
                 len(agent_context),
                 _format_messages_for_log(agent_context),
             )
-            async for message in self.execute_agent(next_agent, agent_context):
-                try:
-                    new_messages[next_agent.name].append(message)
-                except KeyError:
-                    new_messages[next_agent.name] = []
-                    new_messages[next_agent.name].append(message)
-                yield message
+            async for response in self.execute_agent(next_agent, agent_context):
+                if isinstance(response, Message):
+                    try:
+                        new_messages[next_agent.name].append(response)
+                    except KeyError:
+                        new_messages[next_agent.name] = []
+                        new_messages[next_agent.name].append(response)
+                else:
+                    self.agent_responses.append(response)
+                yield response
+
 
             logger.debug(
                 "Agent '%s' produced %d message(s) in iteration %d: %s",
@@ -161,11 +168,13 @@ class BaseOrchestrator(ABC):
                 logger.info("Termination condition met: %s", stop_message.reason)
                 break
 
-        yield AgentResponse(
-            messages=self.shared_context,
-            usage=AgentUsage(duration=time.perf_counter() - start_time, llm_calls=0, tokens_input=0, tokens_output=0),
+        yield OrchestratorResponse(
+            shared_orchestrator_context=self.shared_context,
+            agent_responses=self.agent_responses,
             source=next_agent.name if next_agent else "Unknown",
-            finish_reason="max iterations reached",
+            start_time=start_time,
+            stop_message=stop_message or StopMessage(reason="Max Iterations reached", source="orchestrator"),
+            execution_success=True
         )
     
     def get_capabilities_summary(self) -> str:
