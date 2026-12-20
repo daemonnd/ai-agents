@@ -324,7 +324,7 @@ class Agent(BaseAgent):
                         raise OperationCancelled()
                 empty_response_amount = 0
                 model_response = AssistantMessage(
-                    content=response.response_message, tool_calls=response.tool_calls, source=self.name
+                    content=response.response_message or "[empty response]", tool_calls=response.tool_calls, source=self.name
                 )
                 current_context.append_message(model_response)
                 chat_completions_responses.append(response)

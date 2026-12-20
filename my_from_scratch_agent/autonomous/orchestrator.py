@@ -6,7 +6,7 @@ from collections.abc import AsyncGenerator
 from itertools import chain
 from typing import Literal
 
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from my_from_scratch_agent import log_config  # noqa: F401
 from my_from_scratch_agent.agent import Agent, BaseAgent
@@ -18,7 +18,6 @@ from my_from_scratch_agent.autonomous.errors import (
 from my_from_scratch_agent.autonomous.termination import (
     BaseTermination,
     FunctionTermination,
-    TextMentionTermination,
 )
 from my_from_scratch_agent.autonomous.types._agent import AgentResponse
 from my_from_scratch_agent.autonomous.types._llm import ChatCompletionResponse
@@ -208,14 +207,38 @@ Select the most appropriate agent and explain your reasoning. Your reason should
         logger.debug("Selection reasoning for '%s': %s", result.name, result.reasoning)
         return self.get_agent_by_name(result.name)
 
+
+
 class ExecutionStep(BaseModel):
-    task: str = Field(description="The task the agent gets")
-    agent: str = Field(description="The name of the agent that gets the task")
-    reasoning: str = Field(description="Why that agent was chosen for that task")
-    confidence_score: float = Field(ge=0, le=1, description="The confidence in that decision")
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    task: str = Field(
+        min_length=1,
+        description="A clear, specific, non-empty task assigned to the agent."
+    )
+
+    agent: str = Field(
+        min_length=1,
+        description="The exact name of an available agent."
+    )
+
+    reasoning: str = Field(
+        min_length=1,
+        description="A clear explanation of why this agent was selected."
+    )
+
+    confidence_score: float = Field(
+        ge=0.0,
+        le=1.0,
+        description="Confidence in the agent assignment and task."
+    )
+
 
 class ExecutionPlan(BaseModel):
-    steps: list[ExecutionStep] = Field(description="Ordered list of the steps to be executed")
+    steps: list[ExecutionStep] = Field(
+        min_length=1,
+        description="A non-empty, ordered list of execution steps."
+    )
 
 class StepProgressEvaluation(BaseModel):
     step_completed: bool = Field(description="Whether the step execution is successful")
@@ -234,7 +257,7 @@ class PlanBasedOrchestrator(BaseOrchestrator):
             correction_conversation_histories:  all of the conversation histories of the agents that failed on the first tried and may need multiple iterations to complete
         """
         last_to_current_agent_indices: list[int] = Field(default_factory=list)
-        run_type: Literal["execution", "correction"] | None = None
+        run_type: Literal["execution", "correction"] | None = Field(default=None)
         step_progress_evaluations: dict[int, list[StepProgressEvaluation]] = Field(default_factory=dict)
         correction_conversation_histories: dict[int, list[Message]] = Field(default_factory=dict)
 
@@ -252,78 +275,199 @@ class PlanBasedOrchestrator(BaseOrchestrator):
                 }
             )
 
-    def __init__(self, agents: list[BaseAgent], termination: BaseTermination, llm_client: BaseChatCompletionClient, max_iterations: int = 50, max_retries: int = 3) -> None:
-        super().__init__(agents, termination, max_iterations)
+    def __init__(self, agents: list[BaseAgent], termination: BaseTermination | None, llm_client: BaseChatCompletionClient, max_iterations: int = 50, max_planning_retries: int = 3) -> None:
+        super().__init__(agents, termination or FunctionTermination(self._is_done), max_iterations)
 
-
-
-        self.max_retries = max_retries
+        self.max_planning_retries: int = max_planning_retries
         self.llm_client = llm_client
         self.first_run: bool = True
         self.execution_state: PlanBasedOrchestrator.ExecutionState
         self.execution_plan: ExecutionPlan 
         self.is_done: bool = False
-        self.termination = (self.termination) | FunctionTermination(self._is_done)
+        self.termination = (self.termination) | FunctionTermination(self._is_done) if self.termination else FunctionTermination(self._is_done)
 
 
 
     async def generate_execution_plan(self) -> AsyncGenerator[ChatCompletionResponse | ExecutionPlan]:
         user_task = self.extract_user_task(self.task)
         messages = []
-        logger.info("Starting execution plan generation (max_retries=%d)", self.max_retries)
+        logger.info("Starting execution plan generation (max_retries=%d)", self.max_planning_retries)
+
         if user_task:
             messages.append(UserMessage(
                 content=f"""
-Act as a professional planner.
+Act as a professional multi-agent execution planner.
 
-This is the task from the user: {user_task}
+Your responsibility is to create a complete, logically ordered execution plan that allows the available agents to fulfill the user's task.
 
-Your task is to split that task into several subtasks, that the other agents can do.
+## User task
 
-The available Agents and their capabilities: 
+{user_task}
+
+## Available agents and their capabilities
+
 {self.get_capabilities_summary()}
 
-Make sure to provide a concise and clear task for each agent, and explain briefly why you made that decision.
+## How execution works
 
-If the task only takes 2 or 3 steps, that is fine.
+Understand the following execution model before creating the plan:
 
-You are allowed to assign one agent twice, for example once for doing a first draft, then pick a reviewer and then pick the agent that wrote the first draft again.
-You have to be the one giving review/revision responsibilities 
-and the plan will be executed exactly as you say it. 
-Each agent receives the output of all the ones before them. 
-The execution stops once the final step is completed.
+- Each planned step is assigned to exactly one available agent.
+- Each agent receives the original user task and the outputs of all agents that executed before it.
+- An agent also receives its own assigned task, which describes what it is expected to accomplish in that step.
+- Agents do not automatically know what later agents are expected to do unless this is communicated through their assigned task.
+- Agents execute their assigned tasks sequentially, following the order defined in your plan.
+- After an agent finishes, its result is evaluated by the orchestrator. If the result is insufficient, the orchestrator may request a correction from that agent.
+- The execution stops when the final planned step has been completed.
 
-You are only allowed to assign agents to steps that actually exist.
-"""
+## Your responsibilities
+
+1. Analyze the user's actual objective and identify everything necessary to fulfill it.
+2. Break the objective into meaningful subtasks with clear responsibilities.
+3. Assign each subtask to the most suitable available agent based on its capabilities.
+4. Determine the correct execution order and dependencies between subtasks.
+5. Ensure that the plan produces a complete final result, rather than stopping after an intermediate result.
+6. Include review and revision steps whenever they are necessary to achieve the requested quality.
+
+## Important planning considerations
+
+- Do not assume that one agent completing its task means the user's overall task is complete.
+- Consider whether research, drafting, implementation, evaluation, verification, or revision is necessary.
+- When an agent produces an intermediate result that needs to be reviewed, assign a suitable reviewer.
+- If the reviewer identifies improvements that must be applied, assign the appropriate agent another step to implement those improvements.
+- For example, when producing an article, a suitable sequence might be:
+  1. Researcher gathers relevant information.
+  2. Writer produces an initial draft.
+  3. Critic evaluates the draft against the user's requirements.
+  4. Writer incorporates the critic's feedback and produces the final article.
+- The reviewer should evaluate the work, not silently take over the responsibilities of the original agent.
+- You may assign the same agent multiple times when its responsibilities differ between steps.
+- Do not add unnecessary steps. A simple task may only require one agent and one step.
+- Do not omit necessary steps merely to keep the plan short.
+- Each step must have a concrete, independently understandable task.
+- Make sure the final step produces or verifies the actual deliverable requested by the user.
+
+## Output requirements
+
+Return a structured execution plan.
+
+For every step, provide:
+- The agent responsible.
+- A concise but sufficiently detailed description of its task.
+- A brief explanation of why this agent is suitable for the task.
+- A confidence score reflecting how suitable the assignment is.
+
+Only assign agents that actually exist in the available agents list.
+
+The plan will be executed exactly in the order you specify. Therefore, think through the entire process before returning it.
+
+Do not execute the task yourself. Your job is to plan its execution.
+    """
             ))
         else:
             messages = Message.to_message_list(self.task)
             messages.append(UserMessage(
                 content=f"""
-Act as a professional planner.
+Act as a professional multi-agent execution planner.
 
-The task from the user should be in the previous conversation history.
+Your responsibility is to create a complete, logically ordered execution plan that allows the available agents to fulfill the user's actual objective.
 
-Your task is to split that task into several subtasks, that the other agents can do.
+## Conversation context
 
-The available Agents and their capabilities: 
+The user's task and relevant requirements are contained in the conversation history provided before this message.
+
+Read the conversation history carefully and identify:
+
+- What the user ultimately wants to accomplish.
+- Any explicit requirements, constraints, or preferences.
+- What has already been completed or discussed.
+- What remains to be done.
+- What constitutes a satisfactory final result.
+
+Do not mistake intermediate discussion, questions, or suggestions for the user's actual objective.
+
+## Available agents and their capabilities
+
 {self.get_capabilities_summary()}
 
-Make sure to provide a concise and clear task for each agent, and explain briefly why you made that decision.
+## How execution works
 
-If the task only takes 2 or 3 steps, that is fine.
+Understand the following execution model before creating the plan:
+
+- Each planned step is assigned to exactly one available agent.
+- Each agent receives the original conversation history and the outputs of all agents that executed before it.
+- An agent also receives its own assigned task, which describes what it is expected to accomplish in that step.
+- Agents do not automatically know what later agents are expected to do unless this is communicated through their assigned task.
+- Agents execute their assigned tasks sequentially, following the order defined in your plan.
+- After an agent finishes, its result is evaluated by the orchestrator. If the result is insufficient, the orchestrator may request a correction from that agent.
+- The execution stops when the final planned step has been completed.
+
+## Your responsibilities
+
+1. Identify the user's actual objective from the conversation history.
+2. Determine what work is still necessary to achieve that objective.
+3. Break the remaining work into meaningful subtasks.
+4. Assign each subtask to the most suitable available agent based on its capabilities.
+5. Determine the correct execution order and dependencies.
+6. Ensure that the plan produces a complete final result rather than stopping after an intermediate result.
+7. Include review and revision steps whenever they are necessary to achieve the requested quality.
+
+## Important planning considerations
+
+- Do not assume that the most recent message alone contains the entire task.
+- Preserve relevant requirements and constraints from earlier conversation messages.
+- Do not unnecessarily repeat work that has already been completed.
+- Do not assume that one agent completing its task means the user's overall task is complete.
+- Consider whether research, drafting, implementation, evaluation, verification, or revision is necessary.
+- When an agent produces an intermediate result that needs to be reviewed, assign a suitable reviewer.
+- If the reviewer identifies improvements that must be applied, assign the appropriate agent another step to implement those improvements.
+- For example, when producing an article, a suitable sequence might be:
+  1. Researcher gathers relevant information.
+  2. Writer produces an initial draft.
+  3. Critic evaluates the draft against the user's requirements.
+  4. Writer incorporates the critic's feedback and produces the final article.
+- The reviewer should evaluate the work, not silently take over the responsibilities of the original agent.
+- You may assign the same agent multiple times when its responsibilities differ between steps.
+- Do not add unnecessary steps. A simple task may only require one agent and one step.
+- Do not omit necessary steps merely to keep the plan short.
+- Each step must have a concrete, independently understandable task.
+- Make sure the final step produces or verifies the actual deliverable requested by the user.
+
+## Output requirements
+
+Return a structured execution plan.
+
+For every step, provide:
+- The agent responsible.
+- A concise but sufficiently detailed description of its task.
+- A brief explanation of why this agent is suitable for the task.
+- A confidence score reflecting how suitable the assignment is.
+
+Only assign agents that actually exist in the available agents list.
+
+The plan will be executed exactly in the order you specify. Therefore, think through the entire process before returning it.
+
+Do not execute the task yourself. Your job is to plan its execution.
 """
             ))
+
         logger.debug(
             "Planning prompt/context prepared (%d message(s)): %s",
             len(messages),
             _format_messages_for_log(messages),
         )
-        
 
-        execution_plan = None # initialize it with None so we don't get a ValueError later in the case it fails
-        for i in range(self.max_retries):
-            logger.info("Planning attempt %d/%d: requesting execution plan from LLM", i + 1, self.max_retries)
+        execution_plan = None
+
+        for i in range(self.max_planning_retries):
+            response = None
+
+            logger.info(
+                "Planning attempt %d/%d: requesting execution plan from LLM",
+                i + 1,
+                self.max_planning_retries,
+            )
+
             try:
                 response = await self.llm_client.create(
                     messages=messages,
@@ -331,34 +475,78 @@ If the task only takes 2 or 3 steps, that is fine.
                     cancellation_token=CancellationToken(),
                     output_format=ExecutionPlan
                 )
+
+                if response.response_message is not None:
+                    messages.append(AssistantMessage(
+                        source="orchestrator",
+                        content=response.response_message
+                    ))
+
                 yield response
-                if response.structured_output:
+                if response.structured_output is not None:
                     execution_plan = response.structured_output
                 else:
-                    raise ValueError(
-                        f"There is not structured output generated even though an ExecutionPlan has been provided: {response}"
-                    )
-            except (ValidationError, json.JSONDecodeError) as e:
-                logger.warning("Planning attempt %d/%d failed plan validation/parsing: %s", i + 1, self.max_retries, e)
+                    execution_plan = ExecutionPlan.model_validate_json(response.response_message)
+
+                available_agents = {
+                    agent.name for agent in self.agents
+                }
+
+                for step in execution_plan.steps:
+                    if step.agent not in available_agents:
+                        raise ValueError(
+                            f"Unknown agent: {step.agent}"
+                        )
+            except (ValidationError, json.JSONDecodeError, ValueError) as e:
+                logger.warning(
+                    "Planning attempt %d/%d failed plan validation/parsing: %s",
+                    i + 1,
+                    self.max_planning_retries,
+                    e,
+                )
+
+                messages.append(UserMessage(
+                    source="orchestrator",
+                    content=f"""
+The Generated Model is not correct, please correct it and reply with the correct version of this.
+{str(e.errors(include_url=False)) if isinstance(e, ValidationError) else e!s}
+    """
+                ))
+
                 logger.debug(
                     "Planning context after failed attempt %d (%d message(s)): %s",
                     i + 1,
                     len(messages),
                     _format_messages_for_log(messages),
                 )
-                messages.append(UserMessage(source="orchestrator", content=f"""
-The Generated Model is not correct, please make it correctly this time
-{e!s}
-"""))
+
             else:
-                logger.info("Planning attempt %d/%d succeeded: generated %d step(s)", i + 1, self.max_retries, len(execution_plan.steps))
+                logger.info(
+                    "Planning attempt %d/%d succeeded: generated %d step(s)",
+                    i + 1,
+                    self.max_planning_retries,
+                    len(execution_plan.steps),
+                )
+
                 for idx, step in enumerate(execution_plan.steps):
-                    logger.info("Planned step %d: agent='%s' task='%s'", idx, step.agent, step.task[:80] + ("..." if len(step.task) > 80 else ""))
+                    logger.info(
+                        "Planned step %d: agent='%s' task='%s'",
+                        idx,
+                        step.agent,
+                        step.task[:80] + ("..." if len(step.task) > 80 else ""),
+                    )
+
                 yield execution_plan
                 break
-        if not execution_plan:
-            logger.error("Execution plan generation failed after %d attempt(s)", self.max_retries)
-            raise AgentExecutionError(f"Failed to generate execution plan, max retries {self.max_retries} exhausted, messages: {messages}")
+
+        if execution_plan is None:
+            logger.error(
+                "Execution plan generation failed after %d attempt(s)",
+                self.max_planning_retries,
+            )
+            raise AgentExecutionError(
+                f"Failed to generate execution plan, max retries {self.max_planning_retries} exhausted, messages: {messages}"
+            )
 
 
     async def validate_result(
@@ -408,8 +596,7 @@ Check the agent's task against its result strictly, only choose that the task is
 
 If the the task did not complete successfully, make sure to be clear and concise about why it is not completed yet 
 and what could be improved to mark it as completed.
-"""
-                )
+""")
             
         else:
             review_prompt = UserMessage(
@@ -665,56 +852,69 @@ and what could be improved to mark it as completed.
         return super().reset()
 
 async def main():
-    chat_completion_client = OllamaChatCompletionClient(model="mimo-v2.6:9b")
-    writer = Agent(
-        model=chat_completion_client,
-        description="Writer of articles",
-        name="writer",
-        cancellation_token=CancellationToken(),
-        instructions="You are a professional writer of short articles",
-        available_tools=[],
-    )
-    critic = Agent(
-        model=chat_completion_client,
-        name="critic",
-        description="critic of articles",
-        cancellation_token=CancellationToken(),
-        instructions=("You are a professional critic of short articles. "
-        "If the written article from the writer is good enough, make sure to mention 'DONE', which will terminate the process "
-        "Make sure to only use 'DONE' if the article is really good enough. The first time you review the article you should give constructive "
-        "feedback instead of replying with 'DONE' immediately. Do NOT reply with 'DONE' on the first iteration. "
-        "DO NOT REPLY WITH 'DONE' ANYWHERE ON YOUR FIRST MESSAGE"
-        "IMPORTANT: \n To know when this agent loop is done, the orchestrator will check for the word 'DONE' in your response. so do NOT use 'DONE' if the article is not good enough. "
-        "For example, 'your article is not DONE' is something that will trigger the mechanism that the article is done."
+    chat_completion_client = OllamaChatCompletionClient(model="qwen3.5:4b")#"mimo-v2.6:9b")   
 
-        ),
+    analyst = Agent(
+        model=chat_completion_client,
+        name="analyst",
+        description="Analyses requirements and identifies relevant information",
+        cancellation_token=CancellationToken(),
+        instructions="Analyse the given task and identify important requirements and constraints.",
         available_tools=[],
     )
-    researcher = Agent(
+
+    planner = Agent(
         model=chat_completion_client,
-        name="researcher",
-        description="researcher for searching infos and arguments for the articles",
+        name="planner",
+        description="Develops practical plans and schedules",
+        cancellation_token=CancellationToken(),
+        instructions="Develop practical, realistic and well-structured plans.",
         available_tools=[],
-        instructions=("You are a professional researcher for articles. You research the information that the article should actually contain "
-        "Make sure that you structure yourself in bullet points so that the writer can easily distinguish the facts "
-        "Also include (if it matches the user request), pros and cons of the topic in question "
-        "IMPORTANT: do NOT write the article, only output the facts and arguments the writer will need to write it afterwards"
-                      )
+    )
+
+    evaluator = Agent(
+        model=chat_completion_client,
+        name="evaluator",
+        description="Evaluates plans and identifies weaknesses",
+        cancellation_token=CancellationToken(),
+        instructions="Critically evaluate plans and identify concrete improvements.",
+        available_tools=[],
     )
 
     orchestrator = PlanBasedOrchestrator(
-        agents=[researcher, writer, critic],
-        termination=TextMentionTermination("DONE"),
+        agents=[analyst, planner, evaluator],
+        termination=None,
         max_iterations=50,
         llm_client=chat_completion_client
     )
-    async for event in orchestrator.run_stream(task="Write a 100 word article about the benefits of local AI"):
+
+    async for event in orchestrator.run_stream(
+        task=(
+            "Create a realistic one-week study schedule for a student who has "
+            "three upcoming exams: Mathematics, Biology and English.\n\n"
+
+            "The student has the following constraints:\n"
+            "- 2 hours available for studying on weekdays.\n"
+            "- 4 hours available on Saturday and Sunday.\n"
+            "- Mathematics is the most difficult subject.\n"
+            "- The student wants to keep Sunday evening free.\n"
+            "- Include short breaks between study sessions.\n\n"
+
+            "The final schedule should distribute study time sensibly across "
+            "all three subjects, give priority to Mathematics, and be realistic "
+            "enough for the student to follow.\n\n"
+
+            "Present the result as a clear weekly schedule and briefly explain "
+            "why the study time was distributed this way."
+        )
+    ):
         formatted_event = (
             event.model_copy(update={"content": event.content[:100]})
             if getattr(event, "content", None)
             else event
         )
         logger.info("Event: %s", formatted_event)
+
 
 if __name__ == "__main__":
     asyncio.run(main())
