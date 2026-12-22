@@ -31,7 +31,7 @@ def _format_messages_for_log(messages: list[Message], content_limit: int = 50) -
                 "index": i,
                 "type": message.__class__.__name__,
                 "source": getattr(message, "source", None),
-                "role": getattr(message, "role", None),
+                #"role": getattr(message, "role", None),
                 "content_preview": content_preview,
             }
         )

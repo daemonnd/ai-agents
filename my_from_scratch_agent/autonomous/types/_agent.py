@@ -13,7 +13,7 @@ class AgentUsage(BaseModel):
     tokens_output: int
     tool_calls: int = 0
     memory_operations: int = 0
-    cost_estimate: float = 0
+    #cost_estimate: float = 0
 
 
 class AgentResponse(BaseModel):

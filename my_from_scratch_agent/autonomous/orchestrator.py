@@ -52,7 +52,7 @@ def _format_messages_for_log(messages: list[Message], content_limit: int = 50) -
                 "index": i,
                 "type": message.__class__.__name__,
                 "source": getattr(message, "source", None),
-                "role": getattr(message, "role", None),
+                #"role": getattr(message, "role", None),
                 "content_preview": content_preview,
             }
         )
@@ -852,7 +852,7 @@ and what could be improved to mark it as completed.
         return super().reset()
 
 async def main():
-    chat_completion_client = OllamaChatCompletionClient(model="qwen3.5:4b")#"mimo-v2.6:9b")   
+    chat_completion_client = OllamaChatCompletionClient(model="mimo-v2.6:9b")   #"qwen3.5:4b")
 
     analyst = Agent(
         model=chat_completion_client,
