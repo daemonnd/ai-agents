@@ -209,36 +209,38 @@ Select the most appropriate agent and explain your reasoning. Your reason should
 
 
 
+
 class ExecutionStep(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True)
 
     task: str = Field(
         min_length=1,
-        description="A clear, specific, non-empty task assigned to the agent."
+        description="Direct instruction describing the work assigned to the agent and its expected result."
     )
 
     agent: str = Field(
         min_length=1,
-        description="The exact name of an available agent."
+        description="Exact name of an available agent."
     )
 
     reasoning: str = Field(
         min_length=1,
-        description="A clear explanation of why this agent was selected."
+        description="Why this agent is suitable for the assigned task."
     )
 
     confidence_score: float = Field(
         ge=0.0,
         le=1.0,
-        description="Confidence in the agent assignment and task."
+        description="Confidence in the agent's suitability, between 0.0 and 1.0."
     )
 
 
 class ExecutionPlan(BaseModel):
     steps: list[ExecutionStep] = Field(
         min_length=1,
-        description="A non-empty, ordered list of execution steps."
+        description="Ordered execution steps that collectively fulfill the user's objective."
     )
+
 
 class StepProgressEvaluation(BaseModel):
     step_completed: bool = Field(description="Whether the step execution is successful")
@@ -293,163 +295,117 @@ class PlanBasedOrchestrator(BaseOrchestrator):
         messages = []
         logger.info("Starting execution plan generation (max_retries=%d)", self.max_planning_retries)
 
-        if user_task:
-            messages.append(UserMessage(
-                content=f"""
-Act as a professional multi-agent execution planner.
-
-Your responsibility is to create a complete, logically ordered execution plan that allows the available agents to fulfill the user's task.
-
+        user_task_context = (
+            f"""
 ## User task
 
-{user_task}
+        {user_task}
 
-## Available agents and their capabilities
-
-{self.get_capabilities_summary()}
-
-## How execution works
-
-Understand the following execution model before creating the plan:
-
-- Each planned step is assigned to exactly one available agent.
-- Each agent receives the original user task and the outputs of all agents that executed before it.
-- An agent also receives its own assigned task, which describes what it is expected to accomplish in that step.
-- Agents do not automatically know what later agents are expected to do unless this is communicated through their assigned task.
-- Agents execute their assigned tasks sequentially, following the order defined in your plan.
-- After an agent finishes, its result is evaluated by the orchestrator. If the result is insufficient, the orchestrator may request a correction from that agent.
-- The execution stops when the final planned step has been completed.
-
-## Your responsibilities
-
-1. Analyze the user's actual objective and identify everything necessary to fulfill it.
-2. Break the objective into meaningful subtasks with clear responsibilities.
-3. Assign each subtask to the most suitable available agent based on its capabilities.
-4. Determine the correct execution order and dependencies between subtasks.
-5. Ensure that the plan produces a complete final result, rather than stopping after an intermediate result.
-6. Include review and revision steps whenever they are necessary to achieve the requested quality.
-
-## Important planning considerations
-
-- Do not assume that one agent completing its task means the user's overall task is complete.
-- Consider whether research, drafting, implementation, evaluation, verification, or revision is necessary.
-- When an agent produces an intermediate result that needs to be reviewed, assign a suitable reviewer.
-- If the reviewer identifies improvements that must be applied, assign the appropriate agent another step to implement those improvements.
-- For example, when producing an article, a suitable sequence might be:
-  1. Researcher gathers relevant information.
-  2. Writer produces an initial draft.
-  3. Critic evaluates the draft against the user's requirements.
-  4. Writer incorporates the critic's feedback and produces the final article.
-- The reviewer should evaluate the work, not silently take over the responsibilities of the original agent.
-- You may assign the same agent multiple times when its responsibilities differ between steps.
-- Do not add unnecessary steps. A simple task may only require one agent and one step.
-- Do not omit necessary steps merely to keep the plan short.
-- Each step must have a concrete, independently understandable task.
-- Make sure the final step produces or verifies the actual deliverable requested by the user.
-
-## Output requirements
-
-Return a structured execution plan.
-
-For every step, provide:
-- The agent responsible.
-- A concise but sufficiently detailed description of its task, make sure to directly address the target agent. Say 'your task' instead of 'the writer's task ...'.
-- A brief explanation of why this agent is suitable for the task.
-- A confidence score reflecting how suitable the assignment is.
-
-Only assign agents that actually exist in the available agents list.
-
-The plan will be executed exactly in the order you specify. Therefore, think through the entire process before returning it.
-
-Do not execute the task yourself. Your job is to plan its execution.
-    """
-            ))
-        else:
-            messages = Message.to_message_list(self.task)
-            messages.append(UserMessage(
-                content=f"""
-Act as a professional multi-agent execution planner.
-
-Your responsibility is to create a complete, logically ordered execution plan that allows the available agents to fulfill the user's actual objective.
-
+This is the actual objective you must plan for.
+        """
+            if user_task
+            else
+            """
 ## Conversation context
 
-The user's task and relevant requirements are contained in the conversation history provided before this message.
+The user's actual objective and relevant requirements are contained
+in the conversation history provided before this message.
 
-Read the conversation history carefully and identify:
+Identify the objective, constraints, preferences, completed work,
+and remaining work. Do not mistake intermediate discussions or
+suggestions for the user's actual objective.
 
-- What the user ultimately wants to accomplish.
-- Any explicit requirements, constraints, or preferences.
-- What has already been completed or discussed.
-- What remains to be done.
-- What constitutes a satisfactory final result.
+Do not unnecessarily repeat work that has already been completed.
+        """
+        )
 
-Do not mistake intermediate discussion, questions, or suggestions for the user's actual objective.
+        if not user_task:
+            messages = Message.to_message_list(self.task)
 
-## Available agents and their capabilities
+        messages.append(UserMessage(content=f"""
+Act as a professional multi-agent execution planner.
+
+Your responsibility is to create an ordered execution plan that
+allows the available agents to fulfill the user's actual objective.
+You must plan the work, not execute it yourself.
+
+{user_task_context}
+
+## Available agents and capabilities
 
 {self.get_capabilities_summary()}
 
-## How execution works
+## Execution model
 
-Understand the following execution model before creating the plan:
+- Each step is assigned to exactly one available agent.
+- Agents execute sequentially in the specified order.
+- Every agent receives the original user task, previous agents'
+outputs, and its own assigned task.
+- Agents do not automatically know what later agents must do.
+- The orchestrator evaluates each result and may request corrections.
+- Execution ends after the final planned step.
 
-- Each planned step is assigned to exactly one available agent.
-- Each agent receives the original conversation history and the outputs of all agents that executed before it.
-- An agent also receives its own assigned task, which describes what it is expected to accomplish in that step.
-- Agents do not automatically know what later agents are expected to do unless this is communicated through their assigned task.
-- Agents execute their assigned tasks sequentially, following the order defined in your plan.
-- After an agent finishes, its result is evaluated by the orchestrator. If the result is insufficient, the orchestrator may request a correction from that agent.
-- The execution stops when the final planned step has been completed.
+## Planning requirements
 
-## Your responsibilities
+1. Identify the user's objective and relevant constraints.
+2. Determine what work remains necessary.
+3. Divide the work into meaningful subtasks.
+4. Assign each subtask to the most suitable available agent.
+5. Order steps according to their dependencies.
+6. Include review and revision when necessary.
+7. Ensure the final step produces or verifies the requested result.
+8. Avoid unnecessary steps and duplicated responsibilities.
 
-1. Identify the user's actual objective from the conversation history.
-2. Determine what work is still necessary to achieve that objective.
-3. Break the remaining work into meaningful subtasks.
-4. Assign each subtask to the most suitable available agent based on its capabilities.
-5. Determine the correct execution order and dependencies.
-6. Ensure that the plan produces a complete final result rather than stopping after an intermediate result.
-7. Include review and revision steps whenever they are necessary to achieve the requested quality.
+You may assign the same agent multiple times if its responsibilities
+differ between steps.
 
-## Important planning considerations
+## Critical: the task field
 
-- Do not assume that the most recent message alone contains the entire task.
-- Preserve relevant requirements and constraints from earlier conversation messages.
-- Do not unnecessarily repeat work that has already been completed.
-- Do not assume that one agent completing its task means the user's overall task is complete.
-- Consider whether research, drafting, implementation, evaluation, verification, or revision is necessary.
-- When an agent produces an intermediate result that needs to be reviewed, assign a suitable reviewer.
-- If the reviewer identifies improvements that must be applied, assign the appropriate agent another step to implement those improvements.
-- For example, when producing an article, a suitable sequence might be:
-  1. Researcher gathers relevant information.
-  2. Writer produces an initial draft.
-  3. Critic evaluates the draft against the user's requirements.
-  4. Writer incorporates the critic's feedback and produces the final article.
-- The reviewer should evaluate the work, not silently take over the responsibilities of the original agent.
-- You may assign the same agent multiple times when its responsibilities differ between steps.
-- Do not add unnecessary steps. A simple task may only require one agent and one step.
-- Do not omit necessary steps merely to keep the plan short.
-- Each step must have a concrete, independently understandable task.
-- Make sure the final step produces or verifies the actual deliverable requested by the user.
+The task field is the actual instruction given to the assigned agent.
+It is NOT a description of the overall plan or planning process.
+
+Write every task as a direct instruction to the assigned agent.
+
+GOOD:
+"Your task is to analyse the user's requirements and identify
+the constraints that the final solution must satisfy."
+
+BAD:
+"Step 1 is to analyse the requirements before Step 2 creates
+the solution."
+
+Every task must:
+- Address the assigned agent directly.
+- Describe the work it must perform.
+- Identify relevant inputs and constraints.
+- Specify the expected result.
+- Be understandable as an individual instruction.
+
+Do not describe what another agent or the planner must do.
 
 ## Output requirements
 
-Return a structured execution plan.
+Return a structured ExecutionPlan.
 
-For every step, provide:
-- The agent responsible.
-- A concise but sufficiently detailed description of its task, make sure to directly address the target agent. Say 'your task' instead of 'the writer's task ...'.
-- A brief explanation of why this agent is suitable for the task.
-- A confidence score reflecting how suitable the assignment is.
+Each ExecutionStep must contain:
 
-Only assign agents that actually exist in the available agents list.
+- agent: Exact name of an available agent.
+- task: Direct, concrete instruction for that agent.
+- reasoning: Why the agent is suitable, based on its capabilities.
+- confidence_score: Realistic confidence between 0.0 and 1.0.
 
-The plan will be executed exactly in the order you specify. Therefore, think through the entire process before returning it.
+## Final verification
 
-Do not execute the task yourself. Your job is to plan its execution.
-"""
-            ))
+Before returning the plan, verify that:
+- Every assigned agent exists.
+- Every task is a direct instruction to its assigned agent.
+- The execution order is logically correct.
+- All necessary work is covered.
+- The final step produces or verifies the requested result.
+
+The plan will be executed exactly in the specified order.
+Do not execute the user's task yourself.
+        """))
 
         logger.debug(
             "Planning prompt/context prepared (%d message(s)): %s",
