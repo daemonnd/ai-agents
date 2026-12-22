@@ -5,6 +5,7 @@ import signal
 from abc import ABC, abstractmethod
 from collections.abc import AsyncGenerator
 from datetime import datetime
+from typing import Any
 
 from pydantic import BaseModel
 from rich import print
@@ -34,6 +35,56 @@ from my_from_scratch_agent.tools import (
 )
 
 logger = logging.getLogger(__name__)
+
+_SENSITIVE_ARGUMENT_KEY_MARKERS = (
+    "password",
+    "passwd",
+    "pwd",
+    "secret",
+    "credential",
+    "authorization",
+    "authentication",
+    "apikey",
+    "accesskey",
+    "privatekey",
+    "signingkey",
+    "cookie",
+    "sessionid",
+)
+_NON_SECRET_TOKEN_ARGUMENTS = {
+    "maxtokens",
+    "mintokens",
+    "tokencount",
+    "tokenbudget",
+    "tokenlimit",
+    "inputtokens",
+    "outputtokens",
+}
+
+
+def _is_sensitive_argument_name(name: object) -> bool:
+    normalized_name = "".join(
+        character for character in str(name).casefold() if character.isalnum()
+    )
+    if normalized_name in _NON_SECRET_TOKEN_ARGUMENTS:
+        return False
+    return "token" in normalized_name or any(
+        marker in normalized_name for marker in _SENSITIVE_ARGUMENT_KEY_MARKERS
+    )
+
+
+def _redact_sensitive_arguments(value: Any) -> Any:
+    if isinstance(value, dict):
+        redacted = {}
+        for key, argument in value.items():
+            if _is_sensitive_argument_name(key):
+                redacted[key] = "[REDACTED]"
+            else:
+                redacted[key] = _redact_sensitive_arguments(argument)
+        return redacted
+    if isinstance(value, list):
+        return [_redact_sensitive_arguments(argument) for argument in value]
+    return value
 
 
 class BaseAgent(ABC):
@@ -65,13 +116,14 @@ class BaseAgent(ABC):
         pass
 
     async def _execute_tool_call(self, called_tool: ToolCall) -> ToolMessage:
+        safe_arguments = _redact_sensitive_arguments(called_tool.arguments)
         for tool in self.available_tools:
             if tool.get_name() == called_tool.name:
                 logger.info(
                     "Agent '%s' executing tool '%s' with arguments: %s",
                     self.name,
                     tool.get_name(),
-                    called_tool.arguments,
+                    safe_arguments,
                 )
                 try:
                     result = await tool.execute_tool(**called_tool.arguments)
@@ -107,7 +159,7 @@ class BaseAgent(ABC):
             "Agent '%s' attempted to execute unknown tool '%s' with arguments: %s",
             self.name,
             called_tool.name,
-            called_tool.arguments,
+            safe_arguments,
         )
         return ToolMessage(
             tool_name=called_tool.name,
