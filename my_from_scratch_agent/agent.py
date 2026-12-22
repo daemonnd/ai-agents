@@ -310,19 +310,26 @@ class Agent(BaseAgent):
                 if not response.response_message and not response.tool_calls and not response.structured_output:
                     empty_response_amount += 1
                     logger.warning(
-                        "Agent '%s' received empty model response (%d/%d).",
+                        "Agent '%s' received empty model response (%d/%d)",
                         self.name,
                         empty_response_amount,
                         self.max_allowed_empty_responses,
                     )
-                    if empty_response_amount > self.max_allowed_empty_responses:
+                    logger.debug(
+                        "Empty response message: '%s', empty response tool calls: '%s', empty response structured output: '%s'",
+                        response.response_message,
+                        response.tool_calls,
+                        response.structured_output
+                    )
+                    if empty_response_amount >= self.max_allowed_empty_responses:
                         logger.error(
                             "Agent '%s' exceeded max allowed empty responses (%d); cancelling run.",
                             self.name,
                             self.max_allowed_empty_responses,
                         )
                         raise OperationCancelled()
-                empty_response_amount = 0
+                else:
+                    empty_response_amount = 0
                 model_response = AssistantMessage(
                     content=response.response_message or "[empty response]", tool_calls=response.tool_calls, source=self.name
                 )
