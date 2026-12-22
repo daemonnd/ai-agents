@@ -1,19 +1,19 @@
+
 import asyncio
 import logging
 import signal
 from abc import ABC, abstractmethod
-from asyncio import AbstractEventLoop
 from collections.abc import AsyncGenerator
 from datetime import datetime
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 from rich import print
 
-from my_from_scratch_agent.autonomous.termination import StopMessage
+from my_from_scratch_agent.autonomous.types._agent import AgentResponse, AgentUsage
+from my_from_scratch_agent.autonomous.types._llm import ChatCompletionResponse
 from my_from_scratch_agent.cancellation import CancellationToken, OperationCancelled
 from my_from_scratch_agent.chat_completion_client import (
     BaseChatCompletionClient,
-    ChatCompletionResponse,
     OllamaChatCompletionClient,
 )
 from my_from_scratch_agent.context import AgentContext
@@ -35,26 +35,6 @@ from my_from_scratch_agent.tools import (
 
 logger = logging.getLogger(__name__)
 
-class AgentUsage(BaseModel):
-    llm_calls: int
-    tokens_input: int
-    tokens_output: int
-    tool_calls: int = 0
-    memory_operations: int = 0
-    cost_estimate: float = 0
-
-
-
-class AgentResponse(BaseModel):
-    """class for an agent response"""
-    messages: list[Message] = Field(default_factory=list)
-    usage: AgentUsage = Field(description="The total usage that the agent consumed")
-    name: str = Field(description="The name of the agent")
-    # uses start_time and end_time so it is clear when it ran, 
-    # duration or end time alone are not able to provide this
-    start_time: datetime = Field(description="When the agent started / got the task") 
-    end_time: datetime = Field(description="When the agent response finished generating", default_factory=datetime.now)
-    stop_message: StopMessage = Field(description="Why the agent replied and did not continue")
 
 class BaseAgent(ABC):
     def __init__(
@@ -64,7 +44,6 @@ class BaseAgent(ABC):
         available_tools: list[Tool],
         instructions: str,
         description: str,
-        context: AgentContext | None = None,
         cancellation_token: CancellationToken | None = None,
         memory: BaseMemory | None = None,
     ) -> None:
@@ -150,7 +129,6 @@ class Agent(BaseAgent):
         available_tools: list[Tool], 
         instructions: str, 
         description: str, 
-        context: AgentContext | None = None, 
         cancellation_token: CancellationToken | None = None, 
         memory: BaseMemory | None = None,
         max_allowed_empty_responses: int = 5
@@ -161,7 +139,6 @@ class Agent(BaseAgent):
             available_tools, 
             instructions, 
             description, 
-            context, 
             cancellation_token, 
             memory
         )
@@ -277,7 +254,12 @@ class Agent(BaseAgent):
         )
         return response
 
-    async def run_stream(self, task: str | Message | list[Message], user_task: str | None, output_format: type[BaseModel] | None = None) -> AsyncGenerator[Message | AgentResponse]:
+    async def run_stream(
+            self, 
+            task: str | Message | list[Message], 
+            user_task: str | None, 
+            output_format: type[BaseModel] | None = None
+        ) -> AsyncGenerator[Message | AgentResponse]:
         """
         Runs the agent with with task as context (the `instructions` will be at the very beginning of what the agent receives.)
         the `user_task` refers to the task from the user to the agent, which is used for RAG / long-term memory retrieval
@@ -290,6 +272,7 @@ class Agent(BaseAgent):
         )
         self.memory_operations: int = 0
         current_context = await self._prepare_llm_messages(Message.to_message_list(task), user_task=user_task)
+        chat_completions_responses: list[ChatCompletionResponse] = []
         start_time: datetime = datetime.now()
         empty_response_amount = 0
         finish_reason: str = "Unknown"
@@ -327,23 +310,31 @@ class Agent(BaseAgent):
                 if not response.response_message and not response.tool_calls and not response.structured_output:
                     empty_response_amount += 1
                     logger.warning(
-                        "Agent '%s' received empty model response (%d/%d).",
+                        "Agent '%s' received empty model response (%d/%d)",
                         self.name,
                         empty_response_amount,
                         self.max_allowed_empty_responses,
                     )
-                    if empty_response_amount > self.max_allowed_empty_responses:
+                    logger.debug(
+                        "Empty response message: '%s', empty response tool calls: '%s', empty response structured output: '%s'",
+                        response.response_message,
+                        response.tool_calls,
+                        response.structured_output
+                    )
+                    if empty_response_amount >= self.max_allowed_empty_responses:
                         logger.error(
                             "Agent '%s' exceeded max allowed empty responses (%d); cancelling run.",
                             self.name,
                             self.max_allowed_empty_responses,
                         )
                         raise OperationCancelled()
-                empty_response_amount = 0
+                else:
+                    empty_response_amount = 0
                 model_response = AssistantMessage(
-                    content=response.response_message, tool_calls=response.tool_calls, source=self.name
+                    content=response.response_message or "[empty response]", tool_calls=response.tool_calls, source=self.name
                 )
                 current_context.append_message(model_response)
+                chat_completions_responses.append(response)
                 yield model_response
                 if (
                     (response.structured_output or response.response_message) and not response.tool_calls
@@ -403,6 +394,7 @@ class Agent(BaseAgent):
                                         tool_call_result.success,
                                     )
                                 current_context.append_message(tool_call_result)
+                                # no need to append response
                                 yield tool_call_result 
 
                     finally:
@@ -434,6 +426,7 @@ class Agent(BaseAgent):
             agent_response = AgentResponse(
                 name=self.name,
                 messages=current_context.messages,
+                chat_completion_responses=chat_completions_responses,
                 usage=AgentUsage(
                     llm_calls=llm_calls,
                     tokens_input=tokens_input,
@@ -442,12 +435,12 @@ class Agent(BaseAgent):
                     memory_operations=self.memory_operations,
                 ),
                 start_time=start_time,
-                stop_message=StopMessage(source=finish_reason, reason=f"Last agent finished with stop reason {finish_reason}")
+                finish_reason=finish_reason
             )
             logger.info(
                 "Agent '%s' run completed (finish_reason=%s, llm_calls=%d, tool_calls=%d, tokens_in=%d, tokens_out=%d, memory_ops=%d)",
                 self.name,
-                agent_response.stop_message.source,
+                finish_reason,
                 agent_response.usage.llm_calls,
                 agent_response.usage.tool_calls,
                 agent_response.usage.tokens_input,
@@ -459,9 +452,8 @@ class Agent(BaseAgent):
 
 async def main():
     model = OllamaChatCompletionClient()
-    context = AgentContext()
     cancellation_token = CancellationToken()
-    loop: AbstractEventLoop = asyncio.get_running_loop()
+    loop: asyncio.AbstractEventLoop = asyncio.get_running_loop()
     loop.add_signal_handler(signal.SIGINT, cancellation_token.set_cancellation)
     agent = Agent(
         name="agent",
@@ -479,7 +471,6 @@ async def main():
                 to_exec=get_weather,
             ),
         ],
-        context=context,
         cancellation_token=cancellation_token,
     )
     print(f"Starting agent with model {model.model}")

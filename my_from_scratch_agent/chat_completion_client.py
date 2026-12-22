@@ -3,6 +3,7 @@ import json
 from abc import ABC, abstractmethod
 from asyncio import Task
 from collections.abc import AsyncGenerator
+from datetime import datetime
 from logging import getLogger
 from typing import Any, cast
 
@@ -16,6 +17,11 @@ from openai.types.shared_params import ResponseFormatJSONSchema
 from pydantic import BaseModel
 from rich import print
 
+from my_from_scratch_agent.autonomous.types._llm import (
+    ChatCompletionResponse,
+    ChatCompletionResponseChunk,
+    LLMUsage,
+)
 from my_from_scratch_agent.cancellation import CancellationToken
 from my_from_scratch_agent.messages import Message, SystemMessage, UserMessage
 from my_from_scratch_agent.tools import Tool, ToolCall, ToolNotFoundError
@@ -23,28 +29,6 @@ from my_from_scratch_agent.tools import Tool, ToolCall, ToolNotFoundError
 logger = getLogger(__name__)
 
 
-class LLMUsage(BaseModel):
-    tokens_input: int
-    tokens_output: int
-
-
-class ChatCompletionResponse(BaseModel):
-    response_message: str
-    model_parameters: dict
-    tool_calls: list[ToolCall] = []
-    usage: LLMUsage | None
-    model: str
-    stop_reason: str
-    structured_output: BaseModel | None = None
-
-
-class ChatCompletionResponseChunk(BaseModel):
-    tool_call: ToolCall | None
-    response_chunk: str | None
-    stop_reason: str | None
-    usage: LLMUsage | None
-    model: str
-    model_parameters: dict
 
 
 class BaseChatCompletionClient(ABC):
@@ -122,6 +106,7 @@ class OllamaChatCompletionClient(BaseChatCompletionClient):
             output_format: type[BaseModel] | None = None,
             model_parameters: dict[str, Any] | None = None,
         ) -> ChatCompletionResponse:
+            start_time: datetime = datetime.now()
             model_params: dict[str, Any] = model_parameters or {}
             open_ai_tools: list[dict] = []
             for tool in tools:
@@ -177,6 +162,7 @@ class OllamaChatCompletionClient(BaseChatCompletionClient):
 
             if not output_format:
                 return ChatCompletionResponse(
+                    start_time=start_time,
                     response_message=response_message,
                     model_parameters=model_params,
                     tool_calls=tool_calls,
@@ -193,6 +179,7 @@ class OllamaChatCompletionClient(BaseChatCompletionClient):
                 )
 
                 return ChatCompletionResponse(
+                    start_time=start_time,
                     response_message=response_message,
                     structured_output=structured_output,
                     model_parameters=model_params,
