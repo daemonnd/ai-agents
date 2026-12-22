@@ -353,7 +353,7 @@ Return a structured execution plan.
 
 For every step, provide:
 - The agent responsible.
-- A concise but sufficiently detailed description of its task.
+- A concise but sufficiently detailed description of its task, make sure to directly address the target agent. Say 'your task' instead of 'the writer's task ...'.
 - A brief explanation of why this agent is suitable for the task.
 - A confidence score reflecting how suitable the assignment is.
 
@@ -439,7 +439,7 @@ Return a structured execution plan.
 
 For every step, provide:
 - The agent responsible.
-- A concise but sufficiently detailed description of its task.
+- A concise but sufficiently detailed description of its task, make sure to directly address the target agent. Say 'your task' instead of 'the writer's task ...'.
 - A brief explanation of why this agent is suitable for the task.
 - A confidence score reflecting how suitable the assignment is.
 
