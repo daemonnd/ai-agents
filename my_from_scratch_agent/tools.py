@@ -98,7 +98,7 @@ class Tool(BaseModel):
         signature = inspect.signature(self.to_exec)
         try:
             hints = get_type_hints(self.to_exec)
-        except (NameError, TypeError):
+        except NameError, TypeError:
             hints = {}
         for name, parameters in signature.parameters.items():
             annotation = hints.get(name, parameters.annotation)
