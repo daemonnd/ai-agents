@@ -5,7 +5,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from my_from_scratch_agent.messages import AssistantMessage, Message
+from forgent.messages import AssistantMessage, Message
 
 
 class StopMessage(BaseModel):

@@ -10,24 +10,24 @@ import asyncio
 import pytest
 from pydantic import BaseModel
 
-from my_from_scratch_agent.workflow.context import WorkflowContext
-from my_from_scratch_agent.workflow.edge import Edge, EdgeCondition
-from my_from_scratch_agent.workflow.exceptions import (
+from forgent.workflow.context import WorkflowContext
+from forgent.workflow.edge import Edge, EdgeCondition
+from forgent.workflow.exceptions import (
     NoInputError,
     WorkflowExecutionError,
 )
-from my_from_scratch_agent.workflow.steps import (
+from forgent.workflow.steps import (
     FunctionStep,
     StepMetadata,
     StepStatus,
     validate_step_input,
 )
-from my_from_scratch_agent.workflow.workflow import (
+from forgent.workflow.workflow import (
     Workflow,
     WorkflowDefinitionError,
     WorkflowMetadata,
 )
-from my_from_scratch_agent.workflow.workflow_runner import WorkflowRunner
+from forgent.workflow.workflow_runner import WorkflowRunner
 
 
 class Number(BaseModel):

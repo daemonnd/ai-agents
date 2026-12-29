@@ -9,22 +9,22 @@ from typing import Any
 from pydantic import BaseModel
 from rich import print
 
-from my_from_scratch_agent.autonomous.types._agent import AgentResponse, AgentUsage
-from my_from_scratch_agent.autonomous.types._llm import ChatCompletionResponse
-from my_from_scratch_agent.cancellation import CancellationToken, OperationCancelled
-from my_from_scratch_agent.chat_completion_client import (
+from forgent.autonomous.types._agent import AgentResponse, AgentUsage
+from forgent.autonomous.types._llm import ChatCompletionResponse
+from forgent.cancellation import CancellationToken, OperationCancelled
+from forgent.chat_completion_client import (
     BaseChatCompletionClient,
     OllamaChatCompletionClient,
 )
-from my_from_scratch_agent.context import AgentContext
-from my_from_scratch_agent.memory import BaseMemory, ListMemory
-from my_from_scratch_agent.messages import (
+from forgent.context import AgentContext
+from forgent.memory import BaseMemory, ListMemory
+from forgent.messages import (
     AssistantMessage,
     Message,
     SystemMessage,
     ToolMessage,
 )
-from my_from_scratch_agent.tools import (
+from forgent.tools import (
     Tool,
     ToolCall,
     ToolExecutionError,

@@ -14,19 +14,19 @@ import json
 import pytest
 from pydantic import BaseModel
 
-from my_from_scratch_agent.context import AgentContext
-from my_from_scratch_agent.messages import AssistantMessage, UserMessage
-from my_from_scratch_agent.workflow.context import WorkflowContext
-from my_from_scratch_agent.workflow.edge import Edge, EdgeCondition
-from my_from_scratch_agent.workflow.exceptions import StepExecutionError
-from my_from_scratch_agent.workflow.steps import (
+from forgent.context import AgentContext
+from forgent.messages import AssistantMessage, UserMessage
+from forgent.workflow.context import WorkflowContext
+from forgent.workflow.edge import Edge, EdgeCondition
+from forgent.workflow.exceptions import StepExecutionError
+from forgent.workflow.steps import (
     AgentStep,
     FunctionStep,
     StepMetadata,
     StepStatus,
 )
-from my_from_scratch_agent.workflow.workflow import Workflow, WorkflowMetadata
-from my_from_scratch_agent.workflow.workflow_runner import WorkflowRunner
+from forgent.workflow.workflow import Workflow, WorkflowMetadata
+from forgent.workflow.workflow_runner import WorkflowRunner
 
 
 class Number(BaseModel):

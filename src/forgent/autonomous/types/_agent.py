@@ -2,8 +2,8 @@ from datetime import datetime
 
 from pydantic import BaseModel, Field
 
-from my_from_scratch_agent.autonomous.types._llm import ChatCompletionResponse
-from my_from_scratch_agent.messages import Message
+from forgent.autonomous.types._llm import ChatCompletionResponse
+from forgent.messages import Message
 
 
 class AgentUsage(BaseModel):

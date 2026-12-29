@@ -7,26 +7,26 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from my_from_scratch_agent import log_config  # noqa: F401
-from my_from_scratch_agent.agent import Agent, BaseAgent
-from my_from_scratch_agent.autonomous.base_orchestrator import BaseOrchestrator
-from my_from_scratch_agent.autonomous.errors import (
+from forgent import log_config  # noqa: F401
+from forgent.agent import Agent, BaseAgent
+from forgent.autonomous.base_orchestrator import BaseOrchestrator
+from forgent.autonomous.errors import (
     AgentExecutionError,
     AgentNotFoundError,
 )
-from my_from_scratch_agent.autonomous.termination import (
+from forgent.autonomous.termination import (
     BaseTermination,
     FunctionTermination,
 )
-from my_from_scratch_agent.autonomous.types._agent import AgentResponse
-from my_from_scratch_agent.autonomous.types._llm import ChatCompletionResponse
-from my_from_scratch_agent.autonomous.types._orchestrator import OrchestratorResponse
-from my_from_scratch_agent.cancellation import CancellationToken
-from my_from_scratch_agent.chat_completion_client import (
+from forgent.autonomous.types._agent import AgentResponse
+from forgent.autonomous.types._llm import ChatCompletionResponse
+from forgent.autonomous.types._orchestrator import OrchestratorResponse
+from forgent.cancellation import CancellationToken
+from forgent.chat_completion_client import (
     BaseChatCompletionClient,
     OllamaChatCompletionClient,
 )
-from my_from_scratch_agent.messages import (
+from forgent.messages import (
     AssistantMessage,
     Message,
     SystemMessage,

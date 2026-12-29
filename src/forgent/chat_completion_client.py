@@ -17,14 +17,14 @@ from openai.types.shared_params import ResponseFormatJSONSchema
 from pydantic import BaseModel
 from rich import print
 
-from my_from_scratch_agent.autonomous.types._llm import (
+from forgent.autonomous.types._llm import (
     ChatCompletionResponse,
     ChatCompletionResponseChunk,
     LLMUsage,
 )
-from my_from_scratch_agent.cancellation import CancellationToken
-from my_from_scratch_agent.messages import Message, SystemMessage, UserMessage
-from my_from_scratch_agent.tools import Tool, ToolCall, ToolNotFoundError
+from forgent.cancellation import CancellationToken
+from forgent.messages import Message, SystemMessage, UserMessage
+from forgent.tools import Tool, ToolCall, ToolNotFoundError
 
 logger = getLogger(__name__)
 

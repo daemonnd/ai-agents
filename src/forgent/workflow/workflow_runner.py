@@ -6,21 +6,21 @@ from typing import Any
 
 from openai import BaseModel
 
-from my_from_scratch_agent import log_config  # noqa: F401
-from my_from_scratch_agent.agent import Agent
-from my_from_scratch_agent.cancellation import CancellationToken
-from my_from_scratch_agent.chat_completion_client import OllamaChatCompletionClient
-from my_from_scratch_agent.context import AgentContext
-from my_from_scratch_agent.messages import AssistantMessage
-from my_from_scratch_agent.workflow.context import WorkflowContext
-from my_from_scratch_agent.workflow.edge import Edge
-from my_from_scratch_agent.workflow.exceptions import (
+from forgent import log_config  # noqa: F401
+from forgent.agent import Agent
+from forgent.cancellation import CancellationToken
+from forgent.chat_completion_client import OllamaChatCompletionClient
+from forgent.context import AgentContext
+from forgent.messages import AssistantMessage
+from forgent.workflow.context import WorkflowContext
+from forgent.workflow.edge import Edge
+from forgent.workflow.exceptions import (
     NoInputError,
     WorkflowDeadlock,
     WorkflowExecutionError,
     WorkflowStructureError,
 )
-from my_from_scratch_agent.workflow.steps import (
+from forgent.workflow.steps import (
     AgentStep,
     BaseStep,
     FunctionStep,
@@ -28,8 +28,8 @@ from my_from_scratch_agent.workflow.steps import (
     StepMetadata,
     StepStatus,
 )
-from my_from_scratch_agent.workflow.workflow import Workflow, WorkflowMetadata
-from my_from_scratch_agent.workflow.workflow_execution import (
+from forgent.workflow.workflow import Workflow, WorkflowMetadata
+from forgent.workflow.workflow_execution import (
     WorkflowExecution,
     WorkflowStatus,
 )
