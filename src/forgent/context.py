@@ -1,6 +1,6 @@
 from pydantic import BaseModel, Field
 
-from my_from_scratch_agent.messages import Message
+from forgent.messages import Message
 
 
 class AgentContext(BaseModel):

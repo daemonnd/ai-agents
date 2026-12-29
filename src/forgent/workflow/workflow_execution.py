@@ -1,8 +1,8 @@
 from enum import Enum
 from typing import Any
 
-from my_from_scratch_agent.workflow.steps import StepExecution
-from my_from_scratch_agent.workflow.workflow import Workflow
+from forgent.workflow.steps import StepExecution
+from forgent.workflow.workflow import Workflow
 
 
 class WorkflowStatus(str, Enum):

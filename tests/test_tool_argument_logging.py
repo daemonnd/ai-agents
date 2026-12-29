@@ -1,4 +1,4 @@
-from my_from_scratch_agent.agent import _redact_sensitive_arguments
+from forgent.agent import _redact_sensitive_arguments
 
 
 def test_redacts_sensitive_fields_recursively_and_preserves_safe_arguments():

@@ -3,15 +3,15 @@ from abc import ABC, abstractmethod
 from collections.abc import AsyncGenerator
 from datetime import datetime
 
-from my_from_scratch_agent.agent import BaseAgent
-from my_from_scratch_agent.autonomous.errors import AgentNotFoundError, NoNextAgentError
-from my_from_scratch_agent.autonomous.termination import BaseTermination, StopMessage
-from my_from_scratch_agent.autonomous.types._agent import AgentResponse
-from my_from_scratch_agent.autonomous.types._llm import ChatCompletionResponse
-from my_from_scratch_agent.autonomous.types._orchestrator import (
+from forgent.agent import BaseAgent
+from forgent.autonomous.errors import AgentNotFoundError, NoNextAgentError
+from forgent.autonomous.termination import BaseTermination, StopMessage
+from forgent.autonomous.types._agent import AgentResponse
+from forgent.autonomous.types._llm import ChatCompletionResponse
+from forgent.autonomous.types._orchestrator import (
     OrchestratorResponse,
 )
-from my_from_scratch_agent.messages import Message, UserMessage
+from forgent.messages import Message, UserMessage
 
 logger = logging.getLogger(__name__)
 

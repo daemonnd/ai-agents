@@ -4,7 +4,7 @@ from uuid import uuid7
 
 from pydantic import BaseModel, Field
 
-from my_from_scratch_agent.workflow.context import WorkflowContext
+from forgent.workflow.context import WorkflowContext
 
 logger = logging.getLogger(__name__)
 

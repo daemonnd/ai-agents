@@ -4,7 +4,7 @@ from typing import Self, cast
 from openai.types.chat import ChatCompletionMessageParam
 from pydantic import BaseModel, Field
 
-from my_from_scratch_agent.tools import ToolCall
+from forgent.tools import ToolCall
 
 
 class Message(BaseModel):

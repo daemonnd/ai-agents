@@ -9,10 +9,10 @@ from typing import Any
 
 from pydantic import BaseModel
 
-from my_from_scratch_agent.agent import BaseAgent
-from my_from_scratch_agent.messages import AssistantMessage
-from my_from_scratch_agent.workflow.context import WorkflowContext
-from my_from_scratch_agent.workflow.exceptions import StepExecutionError
+from forgent.agent import BaseAgent
+from forgent.messages import AssistantMessage
+from forgent.workflow.context import WorkflowContext
+from forgent.workflow.exceptions import StepExecutionError
 
 logger = logging.getLogger(__name__)
 

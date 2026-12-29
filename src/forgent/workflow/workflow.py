@@ -2,8 +2,8 @@ import logging
 
 from pydantic import BaseModel
 
-from my_from_scratch_agent.workflow.edge import Edge
-from my_from_scratch_agent.workflow.steps import BaseStep, StepStatus
+from forgent.workflow.edge import Edge
+from forgent.workflow.steps import BaseStep, StepStatus
 
 logger = logging.getLogger(__name__)
 

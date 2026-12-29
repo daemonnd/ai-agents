@@ -2,7 +2,7 @@ from datetime import datetime
 
 from pydantic import BaseModel, Field
 
-from my_from_scratch_agent.tools import ToolCall
+from forgent.tools import ToolCall
 
 
 class LLMUsage(BaseModel):

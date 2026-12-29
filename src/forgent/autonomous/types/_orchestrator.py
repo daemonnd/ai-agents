@@ -3,9 +3,9 @@ from uuid import uuid7
 
 from pydantic import UUID7, BaseModel, Field
 
-from my_from_scratch_agent.autonomous.termination import StopMessage
-from my_from_scratch_agent.autonomous.types._agent import AgentResponse
-from my_from_scratch_agent.messages import Message
+from forgent.autonomous.termination import StopMessage
+from forgent.autonomous.types._agent import AgentResponse
+from forgent.messages import Message
 
 
 class OrchestratorResponse(BaseModel):
