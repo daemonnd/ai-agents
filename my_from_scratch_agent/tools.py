@@ -138,9 +138,7 @@ class ToolCall(BaseModel):
         for tool_call in openai_tool_calls:
             called_name = tool_call.function.name
             try:
-                cls.find_tool(
-                    called_name=called_name, available_tools=available_tools
-                )
+                cls.find_tool(called_name=called_name, available_tools=available_tools)
             except ToolNotFoundError:
                 if missing_tool_names is None:
                     raise

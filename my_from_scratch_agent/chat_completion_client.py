@@ -29,8 +29,6 @@ from my_from_scratch_agent.tools import Tool, ToolCall, ToolNotFoundError
 logger = getLogger(__name__)
 
 
-
-
 class BaseChatCompletionClient(ABC):
     def __init__(self, base_url: str, model: str, api_key: str = "api_key") -> None:
         super().__init__()
@@ -99,98 +97,100 @@ class OllamaChatCompletionClient(BaseChatCompletionClient):
         )
 
     async def create(
-            self,
-            messages: list[Message],
-            tools: list[Tool],
-            cancellation_token: CancellationToken,
-            output_format: type[BaseModel] | None = None,
-            model_parameters: dict[str, Any] | None = None,
-        ) -> ChatCompletionResponse:
-            start_time: datetime = datetime.now()
-            model_params: dict[str, Any] = model_parameters or {}
-            open_ai_tools: list[dict] = []
-            for tool in tools:
-                open_ai_tools.append(tool.convert_to_openai())
-            tools_param: list[ChatCompletionToolParam] = cast(
-                list[ChatCompletionToolParam], open_ai_tools
+        self,
+        messages: list[Message],
+        tools: list[Tool],
+        cancellation_token: CancellationToken,
+        output_format: type[BaseModel] | None = None,
+        model_parameters: dict[str, Any] | None = None,
+    ) -> ChatCompletionResponse:
+        start_time: datetime = datetime.now()
+        model_params: dict[str, Any] = model_parameters or {}
+        open_ai_tools: list[dict] = []
+        for tool in tools:
+            open_ai_tools.append(tool.convert_to_openai())
+        tools_param: list[ChatCompletionToolParam] = cast(
+            list[ChatCompletionToolParam], open_ai_tools
+        )
+
+        request_task: Task = asyncio.create_task(
+            self.client.chat.completions.create(
+                model=self.model,
+                messages=Message.convert_to_openai(messages=messages),
+                tools=tools_param,
+                response_format=OllamaChatCompletionClient.to_openai_response_format(
+                    output_format=output_format
+                ),
+                **model_params,
+            )
+        )
+        cancellation_task = asyncio.create_task(
+            cancellation_token.wait_for_cancellation(), name="cancellation-waiter"
+        )
+
+        try:
+            done, _ = await asyncio.wait(
+                [request_task, cancellation_task],
+                return_when=asyncio.FIRST_COMPLETED,
             )
 
-            request_task: Task = asyncio.create_task(
-                self.client.chat.completions.create(
-                    model=self.model,
-                    messages=Message.convert_to_openai(messages=messages),
-                    tools=tools_param,
-                    response_format=OllamaChatCompletionClient.to_openai_response_format(output_format=output_format),
-                    **model_params,
-                )
+            if cancellation_task in done:
+                request_task.cancel()
+                await asyncio.gather(request_task, return_exceptions=True)
+                cancellation_task.result()  # Propagates OperationCancelled
+
+            response = request_task.result()
+
+        finally:
+            if not cancellation_task.done():
+                cancellation_task.cancel()
+
+            await asyncio.gather(cancellation_task, return_exceptions=True)
+
+        missing_tool_names: list[str] = []
+        tool_calls = ToolCall.convert_from_openai(
+            openai_tool_calls=response.choices[0].message.tool_calls or [],
+            available_tools=tools,
+            missing_tool_names=missing_tool_names,
+        )
+
+        response_message = response.choices[0].message.content or ""
+        if missing_tool_names:
+            notice = self._missing_tools_message(missing_tool_names, tools)
+            logger.warning("%s", notice)
+            response_message = f"{response_message}\n\n{notice}".strip()
+
+        if not output_format:
+            return ChatCompletionResponse(
+                start_time=start_time,
+                response_message=response_message,
+                model_parameters=model_params,
+                tool_calls=tool_calls,
+                usage=LLMUsage(
+                    tokens_input=response.usage.prompt_tokens,
+                    tokens_output=response.usage.completion_tokens,
+                ),
+                model=response.model,
+                stop_reason=response.choices[0].finish_reason,
             )
-            cancellation_task = asyncio.create_task(
-                cancellation_token.wait_for_cancellation(), name="cancellation-waiter"
+        else:
+            structured_output = output_format.model_validate_json(
+                response.choices[0].message.content
             )
 
-            try:
-                done, _ = await asyncio.wait(
-                    [request_task, cancellation_task],
-                    return_when=asyncio.FIRST_COMPLETED,
-                )
-
-                if cancellation_task in done:
-                    request_task.cancel()
-                    await asyncio.gather(request_task, return_exceptions=True)
-                    cancellation_task.result()  # Propagates OperationCancelled
-
-                response = request_task.result()
-
-            finally:
-                if not cancellation_task.done():
-                    cancellation_task.cancel()
-
-                await asyncio.gather(cancellation_task, return_exceptions=True)
-
-            missing_tool_names: list[str] = []
-            tool_calls = ToolCall.convert_from_openai(
-                openai_tool_calls=response.choices[0].message.tool_calls or [],
-                available_tools=tools,
-                missing_tool_names=missing_tool_names,
+            return ChatCompletionResponse(
+                start_time=start_time,
+                response_message=response_message,
+                structured_output=structured_output,
+                model_parameters=model_params,
+                tool_calls=tool_calls,
+                usage=LLMUsage(
+                    tokens_input=response.usage.prompt_tokens,
+                    tokens_output=response.usage.completion_tokens,
+                ),
+                model=response.model,
+                stop_reason=response.choices[0].finish_reason,
             )
-
-            response_message = response.choices[0].message.content or ""
-            if missing_tool_names:
-                notice = self._missing_tools_message(missing_tool_names, tools)
-                logger.warning("%s", notice)
-                response_message = f"{response_message}\n\n{notice}".strip()
-
-            if not output_format:
-                return ChatCompletionResponse(
-                    start_time=start_time,
-                    response_message=response_message,
-                    model_parameters=model_params,
-                    tool_calls=tool_calls,
-                    usage=LLMUsage(
-                        tokens_input=response.usage.prompt_tokens,
-                        tokens_output=response.usage.completion_tokens,
-                    ),
-                    model=response.model,
-                    stop_reason=response.choices[0].finish_reason,
-                )
-            else:
-                structured_output = output_format.model_validate_json(
-                    response.choices[0].message.content
-                )
-
-                return ChatCompletionResponse(
-                    start_time=start_time,
-                    response_message=response_message,
-                    structured_output=structured_output,
-                    model_parameters=model_params,
-                    tool_calls=tool_calls,
-                    usage=LLMUsage(
-                        tokens_input=response.usage.prompt_tokens,
-                        tokens_output=response.usage.completion_tokens,
-                    ),
-                    model=response.model,
-                    stop_reason=response.choices[0].finish_reason,
-                )
 
     async def create_stream(
         self,

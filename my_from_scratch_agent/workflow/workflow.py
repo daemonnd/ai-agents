@@ -49,17 +49,15 @@ class Workflow:
         later fails loudly instead of silently producing the wrong input dict.
         """
         if not self.steps and not self.first_step:
-            raise WorkflowDefinitionError(
-                "The workflow does not have steps"
-            )
+            raise WorkflowDefinitionError("The workflow does not have steps")
         if not self.first_step:
-            raise WorkflowDefinitionError(
-                "The workflow does not have any first step"
-            )
+            raise WorkflowDefinitionError("The workflow does not have any first step")
 
         for edge in self.edges:
             if not self.steps.get(edge.from_step) or not self.steps.get(edge.to_step):
-                if edge.from_step == self.first_step.step_id and self.steps.get(edge.to_step):
+                if edge.from_step == self.first_step.step_id and self.steps.get(
+                    edge.to_step
+                ):
                     continue
                 raise WorkflowDefinitionError(
                     f"The edge '{edge}' points to a nonexistent step: '{edge.from_step if not self.steps.get(edge.from_step) else edge.to_step}'"
@@ -103,6 +101,7 @@ class Workflow:
         Method that returns all structural next steps of the step id
         """
         return [edge.to_step for edge in self.edges if edge.from_step == step_id]
+
     def _get_last_steps(self) -> list[str]:
         last_steps: list[str] = []
         not_last_steps: list[str] = []
@@ -113,6 +112,7 @@ class Workflow:
             if step not in not_last_steps:
                 last_steps.append(step)
         return last_steps
+
     def _get_furthest_linear_descendant(self, step_id: str) -> str:
         linear_children: list[str] = []
         for edge in self.edges:
@@ -134,6 +134,7 @@ class Workflow:
             if len(self._get_step_dependencies(descendant)) == 1:
                 full_linear_descendants.append(descendant)
         return full_linear_descendants
+
     def _get_linear_descendants(self, step_id: str) -> list[str]:
         """
         Returns a list of all step IDs in the linear chain starting from
@@ -204,7 +205,9 @@ class Workflow:
             if edge.to_step == step.step_id:
                 nested_dependencies.append(step)
                 nested_dependencies.extend(
-                    self._get_nested_dependencies(self.steps.get(edge.from_step) or self.first_step)
+                    self._get_nested_dependencies(
+                        self.steps.get(edge.from_step) or self.first_step
+                    )
                 )
 
         return nested_dependencies
@@ -214,8 +217,10 @@ class Workflow:
         for nested_dependency in self._get_step_dependencies(dependency.step_id):
             if nested_dependency.get_status() not in StepStatus.get_resolved_outcomes():
                 nested_required_dependencies.append(nested_dependency)
-                nested_required_dependencies.extend(self._get_nested_required_dependencies(nested_dependency))
-            
+                nested_required_dependencies.extend(
+                    self._get_nested_required_dependencies(nested_dependency)
+                )
+
         return nested_required_dependencies
 
     def _get_required_dependencies(
@@ -236,8 +241,12 @@ class Workflow:
             required_dependencies[dependency.step_id] = []
             if dependency.get_status() not in StepStatus.get_resolved_outcomes():
                 required_dependencies[dependency.step_id].append(dependency)
-                required_dependencies[dependency.step_id].extend(self._get_nested_required_dependencies(dependency))
-                required_dependencies[dependency.step_id].reverse() # reverse it so the earlier ones are there earlier
+                required_dependencies[dependency.step_id].extend(
+                    self._get_nested_required_dependencies(dependency)
+                )
+                required_dependencies[
+                    dependency.step_id
+                ].reverse()  # reverse it so the earlier ones are there earlier
         return required_dependencies
 
     def _get_step_dependencies(self, step_id: str) -> list[BaseStep]:

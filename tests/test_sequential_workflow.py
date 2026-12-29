@@ -35,7 +35,7 @@ async def subtract_five(x: dict[str, Number], _) -> Number:
 
 
 async def square(x: dict[str, Number], _) -> Number:
-    return Number(value=x["subtract_five"].value**2)
+    return Number(value=x["subtract_five"].value ** 2)
 
 
 def make_step(step_id: str, input_type, func) -> FunctionStep:

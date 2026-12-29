@@ -89,7 +89,8 @@ def test_each_key_is_checked_against_its_own_declared_type():
 
     async def join(input_data: dict, _) -> Number:
         return Number(
-            value=int(input_data["text_branch"].text) + input_data["number_branch"].value
+            value=int(input_data["text_branch"].text)
+            + input_data["number_branch"].value
         )
 
     def build(join_input_type):
@@ -106,14 +107,10 @@ def test_each_key_is_checked_against_its_own_declared_type():
         workflow.add_edge(Edge(from_step="text_branch", to_step="join"))
         return workflow
 
-    runner = WorkflowRunner(
-        build({"number_branch": Number, "text_branch": Text})
-    )
+    runner = WorkflowRunner(build({"number_branch": Number, "text_branch": Text}))
     assert asyncio.run(runner.run(Number(value=5))) == {"join": Number(value=13)}
 
-    runner = WorkflowRunner(
-        build({"number_branch": Text, "text_branch": Text})
-    )
+    runner = WorkflowRunner(build({"number_branch": Text, "text_branch": Text}))
     with pytest.raises(Exception, match="Input from step 'number_branch'"):
         asyncio.run(runner.run(Number(value=5)))
 
@@ -139,9 +136,7 @@ def test_missing_extra_and_malformed_inputs_are_rejected():
     validate_step_input("second", {"first": Number(value=1)}, {"first": Number})
 
     with pytest.raises(TypeError, match="missing input from step"):
-        validate_step_input(
-            "second", {}, {"first": Number}, expected_keys={"first"}
-        )
+        validate_step_input("second", {}, {"first": Number}, expected_keys={"first"})
     with pytest.raises(TypeError, match="unexpected input key"):
         validate_step_input(
             "second",
@@ -164,9 +159,7 @@ def test_mapping_keys_must_match_the_direct_predecessors():
         return workflow
 
     with pytest.raises(WorkflowDefinitionError, match="incoming edges"):
-        asyncio.run(
-            WorkflowRunner(build({"unrelated": Number})).run(Number(value=1))
-        )
+        asyncio.run(WorkflowRunner(build({"unrelated": Number})).run(Number(value=1)))
     with pytest.raises(WorkflowDefinitionError, match="must map step IDs"):
         asyncio.run(WorkflowRunner(build(Number)).run(Number(value=1)))
 

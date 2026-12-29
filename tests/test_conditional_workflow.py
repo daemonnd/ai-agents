@@ -32,6 +32,7 @@ from my_from_scratch_agent.workflow.workflow_runner import WorkflowRunner
 class Number(BaseModel):
     value: int
 
+
 class FakeAgent:
     async def run(self, task: str) -> AgentContext:
         raise NotImplementedError
@@ -51,6 +52,8 @@ def make_agent_step(agent, output_type=Number) -> AgentStep:
 
 def make_context() -> WorkflowContext:
     return WorkflowContext()
+
+
 async def add_ten(x: Number, _) -> Number:
     return Number(value=x.value + 10)
 
@@ -64,15 +67,15 @@ async def double(x: dict[str, Number], _) -> Number:
 
 
 async def square(x: dict[str, Number], _) -> Number:
-    return Number(value=x["subtract_five"].value**2)
+    return Number(value=x["subtract_five"].value ** 2)
 
 
 async def quadruple(x: dict[str, Number], _) -> Number:
     # This function raises the value to the fourth power.
     current_value: int = 0
     for key in x:
-        current_value += x[key].value 
-    return Number(value=current_value*4)
+        current_value += x[key].value
+    return Number(value=current_value * 4)
 
 
 def make_step(step_id: str, input_type, func) -> FunctionStep:
@@ -162,6 +165,7 @@ def make_conditional_workflow(calls=None, *, high_operator=">="):
         "quadruple": quadruple_step,
     }
 
+
 def test_agent_step_returns_validated_pydantic_model(monkeypatch):
     agent = FakeAgent()
 
@@ -169,7 +173,9 @@ def test_agent_step_returns_validated_pydantic_model(monkeypatch):
         return AgentContext(
             messages=[
                 UserMessage(content=task),
-                AssistantMessage(content='{"value": 100}', tool_calls=[], source="test"),
+                AssistantMessage(
+                    content='{"value": 100}', tool_calls=[], source="test"
+                ),
             ]
         )
 
@@ -186,6 +192,7 @@ def test_agent_step_returns_validated_pydantic_model(monkeypatch):
 
     assert isinstance(result, Number)
     assert result.value == 100
+
 
 def test_agent_step_returns_assistant_message(monkeypatch):
     agent = FakeAgent()
@@ -226,7 +233,9 @@ def test_agent_step_fails_on_invalid_json(monkeypatch):
         return AgentContext(
             messages=[
                 UserMessage(content=task),
-                AssistantMessage(content="This is not JSON", tool_calls=[], source="test"),
+                AssistantMessage(
+                    content="This is not JSON", tool_calls=[], source="test"
+                ),
             ]
         )
 
@@ -241,6 +250,7 @@ def test_agent_step_fails_on_invalid_json(monkeypatch):
                 context=make_context(),
             )
         )
+
 
 def test_agent_step_fails_on_empty_agent_context(monkeypatch):
     agent = FakeAgent()
@@ -281,6 +291,7 @@ def test_agent_step_propagates_agent_exception(monkeypatch):
 
     assert step._error == "Model execution failed"
 
+
 def test_agent_step_fails_when_final_message_is_not_assistant(monkeypatch):
     agent = FakeAgent()
 
@@ -302,6 +313,8 @@ def test_agent_step_fails_when_final_message_is_not_assistant(monkeypatch):
                 context=make_context(),
             )
         )
+
+
 def test_inactive_branch_propagates_status_to_all_descendants():
     calls = []
 
@@ -347,18 +360,12 @@ def test_inactive_branch_propagates_status_to_all_descendants():
             ),
         )
     )
-    workflow.add_edge(
-        Edge(from_step="after_quadruple", to_step="opt1")
-    )
-    workflow.add_edge(
-        Edge(from_step="after_quadruple", to_step="opt2")
-    )
+    workflow.add_edge(Edge(from_step="after_quadruple", to_step="opt1"))
+    workflow.add_edge(Edge(from_step="after_quadruple", to_step="opt2"))
 
     runner = WorkflowRunner(workflow)
 
-    result = asyncio.run(
-        runner.run(first_input_data=Number(value=10))
-    )
+    result = asyncio.run(runner.run(first_input_data=Number(value=10)))
 
     assert result == {}
 
@@ -372,14 +379,12 @@ def test_inactive_branch_propagates_status_to_all_descendants():
     assert opt2.get_status() == StepStatus.DEPENDENCY_SKIPPED
 
     assert not any(
-        step.get_status() == StepStatus.PENDING
-        for step in workflow.steps.values()
+        step.get_status() == StepStatus.PENDING for step in workflow.steps.values()
     )
 
-    assert not any(
-        call[0] == "not_reachable"
-        for call in calls
-    )
+    assert not any(call[0] == "not_reachable" for call in calls)
+
+
 def test_parallel_branches_execute_concurrently():
     async def scenario():
         barrier = asyncio.Barrier(2)
@@ -395,21 +400,15 @@ def test_parallel_branches_execute_concurrently():
             return result
 
         add = make_step("add_ten", Number, add_ten)
-        double_step = make_step(
-            "double", {"add_ten": Number}, synchronized_double
-        )
-        triple_step = make_step(
-            "triple", {"add_ten": Number}, synchronized_triple
-        )
+        double_step = make_step("double", {"add_ten": Number}, synchronized_double)
+        triple_step = make_step("triple", {"add_ten": Number}, synchronized_triple)
         quadruple_step = make_step(
             "quadruple",
             {"double": Number, "triple": Number},
             quadruple,
         )
 
-        workflow = Workflow(
-            metadata=WorkflowMetadata(name="parallel execution test")
-        )
+        workflow = Workflow(metadata=WorkflowMetadata(name="parallel execution test"))
         workflow.add_first_step(add)
         workflow.add_step(double_step)
         workflow.add_step(triple_step)
@@ -461,18 +460,10 @@ def test_fan_in_waits_for_running_dependency_despite_skipped_branch():
             return Number(value=x["add_ten"].value * 3)
 
         add = make_step("add_ten", Number, add_ten)
-        subtract = make_step(
-            "subtract_five", {"add_ten": Number}, subtract_five
-        )
-        double_step = make_step(
-            "double", {"add_ten": Number}, double
-        )
-        square_step = make_step(
-            "square", {"subtract_five": Number}, square
-        )
-        triple_step = make_step(
-            "triple", {"add_ten": Number}, slow_triple
-        )
+        subtract = make_step("subtract_five", {"add_ten": Number}, subtract_five)
+        double_step = make_step("double", {"add_ten": Number}, double)
+        square_step = make_step("square", {"subtract_five": Number}, square)
+        triple_step = make_step("triple", {"add_ten": Number}, slow_triple)
         quadruple_step = make_step(
             "quadruple",
             {
@@ -483,18 +474,18 @@ def test_fan_in_waits_for_running_dependency_despite_skipped_branch():
             quadruple,
         )
 
-        steps.update({
-            "add_ten": add,
-            "subtract_five": subtract,
-            "double": double_step,
-            "square": square_step,
-            "triple": triple_step,
-            "quadruple": quadruple_step,
-        })
-
-        workflow = Workflow(
-            metadata=WorkflowMetadata(name="fan-in pending test")
+        steps.update(
+            {
+                "add_ten": add,
+                "subtract_five": subtract,
+                "double": double_step,
+                "square": square_step,
+                "triple": triple_step,
+                "quadruple": quadruple_step,
+            }
         )
+
+        workflow = Workflow(metadata=WorkflowMetadata(name="fan-in pending test"))
         workflow.add_first_step(add)
         workflow.add_step(subtract)
         workflow.add_step(double_step)
@@ -523,9 +514,7 @@ def test_fan_in_waits_for_running_dependency_despite_skipped_branch():
 
         runner = WorkflowRunner(workflow)
 
-        run_task = asyncio.create_task(
-            runner.run(first_input_data=Number(value=10))
-        )
+        run_task = asyncio.create_task(runner.run(first_input_data=Number(value=10)))
 
         try:
             await asyncio.wait_for(triple_checked.wait(), timeout=5)
@@ -553,7 +542,6 @@ def test_fan_in_waits_for_running_dependency_despite_skipped_branch():
     asyncio.run(scenario())
 
 
-
 def test_parallel_workflow_executes_all_branches_and_converges():
     # this one assumes quadruple is correct
     calls = []
@@ -571,21 +559,22 @@ def test_parallel_workflow_executes_all_branches_and_converges():
     workflow.add_edge(Edge(from_step="double", to_step="quadruple"))
 
     runner = WorkflowRunner(workflow)
-    result = asyncio.run(
-        runner.run(first_input_data=Number(value=20))
-    )
+    result = asyncio.run(runner.run(first_input_data=Number(value=20)))
 
     assert result == {"quadruple": Number(value=2740)}
 
-    assert sorted(step for step, _ in calls) == sorted([
-        "add_ten",
-        "subtract_five",
-        "double",
-        "square",
-        "quadruple",
-    ])
+    assert sorted(step for step, _ in calls) == sorted(
+        [
+            "add_ten",
+            "subtract_five",
+            "double",
+            "square",
+            "quadruple",
+        ]
+    )
 
     assert len(calls) == 5
+
 
 def test_low_value_takes_lower_branch_and_converges():
     calls = []

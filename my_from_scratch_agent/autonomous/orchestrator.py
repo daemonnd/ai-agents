@@ -1,4 +1,3 @@
-
 import asyncio
 import json
 import logging
@@ -37,14 +36,18 @@ from my_from_scratch_agent.messages import (
 logger = logging.getLogger(__name__)
 
 
-def _format_messages_for_log(messages: list[Message], content_limit: int = 50) -> list[dict[str, object]]:
+def _format_messages_for_log(
+    messages: list[Message], content_limit: int = 50
+) -> list[dict[str, object]]:
     """Return a compact, readable summary of messages for debug logging."""
     formatted: list[dict[str, object]] = []
     for i, message in enumerate(messages):
         content = getattr(message, "content", None)
         if isinstance(content, str):
             preview = content.replace("\n", "\\n")
-            content_preview = preview[:content_limit] + ("..." if len(preview) > content_limit else "")
+            content_preview = preview[:content_limit] + (
+                "..." if len(preview) > content_limit else ""
+            )
         else:
             content_preview = content
         formatted.append(
@@ -52,7 +55,7 @@ def _format_messages_for_log(messages: list[Message], content_limit: int = 50) -
                 "index": i,
                 "type": message.__class__.__name__,
                 "source": getattr(message, "source", None),
-                #"role": getattr(message, "role", None),
+                # "role": getattr(message, "role", None),
                 "content_preview": content_preview,
             }
         )
@@ -71,14 +74,28 @@ def _format_message_batches_for_log(
 
 
 class RoundRobinOrchestrator(BaseOrchestrator):
-    def __init__(self, agents: list[BaseAgent], termination: BaseTermination, max_iterations: int = 50) -> None:
+    def __init__(
+        self,
+        agents: list[BaseAgent],
+        termination: BaseTermination,
+        max_iterations: int = 50,
+    ) -> None:
         super().__init__(agents, termination, max_iterations)
-    async def select_next_agent(self, task: list[Message], previous_messages_summary: list[Message] | None, last_result: dict[str, list[Message]] | None, previous_agent: BaseAgent | None) -> BaseAgent:
+
+    async def select_next_agent(
+        self,
+        task: list[Message],
+        previous_messages_summary: list[Message] | None,
+        last_result: dict[str, list[Message]] | None,
+        previous_agent: BaseAgent | None,
+    ) -> BaseAgent:
         the_next_one: bool = False
         if not previous_agent:
             return self.agents[0]
         if previous_agent not in self.agents:
-            raise AgentNotFoundError(f"The previous agent {previous_agent.name} is not in the agent list: {[agent.name for agent in self.agents]}")
+            raise AgentNotFoundError(
+                f"The previous agent {previous_agent.name} is not in the agent list: {[agent.name for agent in self.agents]}"
+            )
         if previous_agent:
             for agent in self.agents:
                 if the_next_one:
@@ -87,7 +104,9 @@ class RoundRobinOrchestrator(BaseOrchestrator):
                     the_next_one = True
         return self.agents[0]
 
-    async def prepare_context_for_agent(self, shared_context: list[Message]) -> list[Message]:
+    async def prepare_context_for_agent(
+        self, shared_context: list[Message]
+    ) -> list[Message]:
         context = shared_context
         to_remove: list[Message] = []
         for message in context:
@@ -95,16 +114,28 @@ class RoundRobinOrchestrator(BaseOrchestrator):
                 to_remove.append(message)
         for message in to_remove:
             context.remove(message)
-        context.insert(0, SystemMessage(content="Team progress so far:", source="orchestrator"))
-        context.append(SystemMessage(content="Now it is your turn", source="orchestrator"))
+        context.insert(
+            0, SystemMessage(content="Team progress so far:", source="orchestrator")
+        )
+        context.append(
+            SystemMessage(content="Now it is your turn", source="orchestrator")
+        )
         return context
-    async def update_shared_state(self, new_messages: dict[str, list[Message]], last_agent_context: list[Message]) -> None:
+
+    async def update_shared_state(
+        self, new_messages: dict[str, list[Message]], last_agent_context: list[Message]
+    ) -> None:
         self.shared_context.extend(new_messages.values())
+
 
 class NextAgentSelection(BaseModel):
     name: str = Field(description="The next agent's name")
     reasoning: str = Field(description="Why this agent got selected")
-    confidence: float = Field(ge=0.0, le=1.0, description="The selection confidence. 0.0: not confident at all, 1.0: very confident")
+    confidence: float = Field(
+        ge=0.0,
+        le=1.0,
+        description="The selection confidence. 0.0: not confident at all, 1.0: very confident",
+    )
 
 
 class AIOrchestrator(BaseOrchestrator):
@@ -121,28 +152,49 @@ class AIOrchestrator(BaseOrchestrator):
     - the researcher's output was article-like or was an article which led to the selector to choose the critic to review the "article"
     it is not clear why or which one of these 2 happened.
     """
-    def __init__(self, agents: list[BaseAgent], termination: BaseTermination, llm_client: BaseChatCompletionClient, max_iterations: int = 50, ) -> None:
+
+    def __init__(
+        self,
+        agents: list[BaseAgent],
+        termination: BaseTermination,
+        llm_client: BaseChatCompletionClient,
+        max_iterations: int = 50,
+    ) -> None:
         super().__init__(agents, termination, max_iterations)
         self.llm_client = llm_client
         self._test_selection_index = 0
-    async def prepare_context_for_agent(self, shared_context: list[Message]) -> list[Message]:
+
+    async def prepare_context_for_agent(
+        self, shared_context: list[Message]
+    ) -> list[Message]:
         context = shared_context
-        context.insert(0, SystemMessage(content="Team progress so far:", source="orchestrator"))
-        context.append(SystemMessage(content="Now it is your turn", source="orchestrator"))
+        context.insert(
+            0, SystemMessage(content="Team progress so far:", source="orchestrator")
+        )
+        context.append(
+            SystemMessage(content="Now it is your turn", source="orchestrator")
+        )
         return context
-    async def update_shared_state(self, new_messages: dict[str, list[Message]], last_agent_context: list[Message]) -> None:
-        logger.debug("Updating shared state with %d new message batches", len(new_messages))
+
+    async def update_shared_state(
+        self, new_messages: dict[str, list[Message]], last_agent_context: list[Message]
+    ) -> None:
+        logger.debug(
+            "Updating shared state with %d new message batches", len(new_messages)
+        )
         self.shared_context.extend(new_messages.values())
-    def get_previous_events_summary_for_selection(self, context: list[Message]) -> list[Message]:
-        #formatted_messages = [
-            #m.model_copy(update={"content": f"{m.content[:100]}... "})
-            #if isinstance(m, AssistantMessage)
-            #else m
-            #for m in context 
-        #]
-        #return formatted_messages
+
+    def get_previous_events_summary_for_selection(
+        self, context: list[Message]
+    ) -> list[Message]:
+        # formatted_messages = [
+        # m.model_copy(update={"content": f"{m.content[:100]}... "})
+        # if isinstance(m, AssistantMessage)
+        # else m
+        # for m in context
+        # ]
+        # return formatted_messages
         return context.copy()
-        
 
     def format_next_agent_selection(
         self,
@@ -156,13 +208,14 @@ class AIOrchestrator(BaseOrchestrator):
                 content=selection_prompt,
             ),
         ]
+
     async def select_next_agent(
-            self, 
-            task: list[Message], 
-            previous_messages_summary: list[Message] | None, 
-            last_result: dict[str, list[Message]] | None, 
-            previous_agent: BaseAgent | None
-        ) -> BaseAgent:
+        self,
+        task: list[Message],
+        previous_messages_summary: list[Message] | None,
+        last_result: dict[str, list[Message]] | None,
+        previous_agent: BaseAgent | None,
+    ) -> BaseAgent:
         selection_prompt = f"""You are coordinating a team of AI agents working collaboratively on a task.
 
 Available agents and their capabilities:
@@ -180,8 +233,7 @@ Based on the conversation context and each agent's specific capabilities, choose
 Select the most appropriate agent and explain your reasoning. Your reason should be a single clean and clear line."""
 
         next_agent_selection_context = self.format_next_agent_selection(
-            selection_prompt=selection_prompt,
-            conversation_history=self.shared_context
+            selection_prompt=selection_prompt, conversation_history=self.shared_context
         )
         logger.debug(
             "Context for agent selection (%d message(s)): %s",
@@ -196,18 +248,19 @@ Select the most appropriate agent and explain your reasoning. Your reason should
         )
 
         if not response.response_message:
-            raise ValueError("LLM returned no content to parse into NextAgentSelection.")
-        
+            raise ValueError(
+                "LLM returned no content to parse into NextAgentSelection."
+            )
 
         result: NextAgentSelection = NextAgentSelection.model_validate_json(
             response.response_message
         )
 
-        logger.info("Selected next agent: %s (confidence=%.2f)", result.name, result.confidence)
+        logger.info(
+            "Selected next agent: %s (confidence=%.2f)", result.name, result.confidence
+        )
         logger.debug("Selection reasoning for '%s': %s", result.name, result.reasoning)
         return self.get_agent_by_name(result.name)
-
-
 
 
 class ExecutionStep(BaseModel):
@@ -215,30 +268,26 @@ class ExecutionStep(BaseModel):
 
     task: str = Field(
         min_length=1,
-        description="Direct instruction describing the work assigned to the agent and its expected result."
+        description="Direct instruction describing the work assigned to the agent and its expected result.",
     )
 
-    agent: str = Field(
-        min_length=1,
-        description="Exact name of an available agent."
-    )
+    agent: str = Field(min_length=1, description="Exact name of an available agent.")
 
     reasoning: str = Field(
-        min_length=1,
-        description="Why this agent is suitable for the assigned task."
+        min_length=1, description="Why this agent is suitable for the assigned task."
     )
 
     confidence_score: float = Field(
         ge=0.0,
         le=1.0,
-        description="Confidence in the agent's suitability, between 0.0 and 1.0."
+        description="Confidence in the agent's suitability, between 0.0 and 1.0.",
     )
 
 
 class ExecutionPlan(BaseModel):
     steps: list[ExecutionStep] = Field(
         min_length=1,
-        description="Ordered execution steps that collectively fulfill the user's objective."
+        description="Ordered execution steps that collectively fulfill the user's objective.",
     )
 
 
@@ -246,7 +295,9 @@ class StepProgressEvaluation(BaseModel):
     step_completed: bool = Field(description="Whether the step execution is successful")
     failure_reason: str = Field(description="If the step failed, why that is the case")
     confidence_score: float = Field(description="Confidence in the decision")
-    suggested_improvements: list[str] = Field(description="List of suggested improvements for the next attempt")
+    suggested_improvements: list[str] = Field(
+        description="List of suggested improvements for the next attempt"
+    )
 
 
 class PlanBasedOrchestrator(BaseOrchestrator):
@@ -258,10 +309,15 @@ class PlanBasedOrchestrator(BaseOrchestrator):
             last_step_progress_evaluation: StepProgressEvaluation contains feedback, failure reasons and suggested improvements if the `run_type` is `correction`
             correction_conversation_histories:  all of the conversation histories of the agents that failed on the first tried and may need multiple iterations to complete
         """
+
         last_to_current_agent_indices: list[int] = Field(default_factory=list)
         run_type: Literal["execution", "correction"] | None = Field(default=None)
-        step_progress_evaluations: dict[int, list[StepProgressEvaluation]] = Field(default_factory=dict)
-        correction_conversation_histories: dict[int, list[Message]] = Field(default_factory=dict)
+        step_progress_evaluations: dict[int, list[StepProgressEvaluation]] = Field(
+            default_factory=dict
+        )
+        correction_conversation_histories: dict[int, list[Message]] = Field(
+            default_factory=dict
+        )
 
         @classmethod
         def from_plan(cls, plan: ExecutionPlan) -> ExecutionState:
@@ -274,26 +330,42 @@ class PlanBasedOrchestrator(BaseOrchestrator):
                 },
                 correction_conversation_histories={
                     index: [] for index, _ in enumerate(plan.steps)
-                }
+                },
             )
 
-    def __init__(self, agents: list[BaseAgent], termination: BaseTermination | None, llm_client: BaseChatCompletionClient, max_iterations: int = 50, max_planning_retries: int = 3) -> None:
-        super().__init__(agents, termination or FunctionTermination(self._is_done), max_iterations)
+    def __init__(
+        self,
+        agents: list[BaseAgent],
+        termination: BaseTermination | None,
+        llm_client: BaseChatCompletionClient,
+        max_iterations: int = 50,
+        max_planning_retries: int = 3,
+    ) -> None:
+        super().__init__(
+            agents, termination or FunctionTermination(self._is_done), max_iterations
+        )
 
         self.max_planning_retries: int = max_planning_retries
         self.llm_client = llm_client
         self.first_run: bool = True
         self.execution_state: PlanBasedOrchestrator.ExecutionState
-        self.execution_plan: ExecutionPlan 
+        self.execution_plan: ExecutionPlan
         self.is_done: bool = False
-        self.termination = (self.termination) | FunctionTermination(self._is_done) if self.termination else FunctionTermination(self._is_done)
+        self.termination = (
+            (self.termination) | FunctionTermination(self._is_done)
+            if self.termination
+            else FunctionTermination(self._is_done)
+        )
 
-
-
-    async def generate_execution_plan(self) -> AsyncGenerator[ChatCompletionResponse | ExecutionPlan]:
+    async def generate_execution_plan(
+        self,
+    ) -> AsyncGenerator[ChatCompletionResponse | ExecutionPlan]:
         user_task = self.extract_user_task(self.task)
         messages = []
-        logger.info("Starting execution plan generation (max_retries=%d)", self.max_planning_retries)
+        logger.info(
+            "Starting execution plan generation (max_retries=%d)",
+            self.max_planning_retries,
+        )
 
         user_task_context = (
             f"""
@@ -304,8 +376,7 @@ class PlanBasedOrchestrator(BaseOrchestrator):
 This is the actual objective you must plan for.
         """
             if user_task
-            else
-            """
+            else """
 ## Conversation context
 
 The user's actual objective and relevant requirements are contained
@@ -322,7 +393,9 @@ Do not unnecessarily repeat work that has already been completed.
         if not user_task:
             messages = Message.to_message_list(self.task)
 
-        messages.append(UserMessage(content=f"""
+        messages.append(
+            UserMessage(
+                content=f"""
 Act as a professional multi-agent execution planner.
 
 Your responsibility is to create an ordered execution plan that
@@ -405,7 +478,9 @@ Before returning the plan, verify that:
 
 The plan will be executed exactly in the specified order.
 Do not execute the user's task yourself.
-        """))
+        """
+            )
+        )
 
         logger.debug(
             "Planning prompt/context prepared (%d message(s)): %s",
@@ -429,30 +504,29 @@ Do not execute the user's task yourself.
                     messages=messages,
                     tools=[],
                     cancellation_token=CancellationToken(),
-                    output_format=ExecutionPlan
+                    output_format=ExecutionPlan,
                 )
 
                 if response.response_message is not None:
-                    messages.append(AssistantMessage(
-                        source="orchestrator",
-                        content=response.response_message
-                    ))
+                    messages.append(
+                        AssistantMessage(
+                            source="orchestrator", content=response.response_message
+                        )
+                    )
 
                 yield response
                 if response.structured_output is not None:
                     execution_plan = response.structured_output
                 else:
-                    execution_plan = ExecutionPlan.model_validate_json(response.response_message)
+                    execution_plan = ExecutionPlan.model_validate_json(
+                        response.response_message
+                    )
 
-                available_agents = {
-                    agent.name for agent in self.agents
-                }
+                available_agents = {agent.name for agent in self.agents}
 
                 for step in execution_plan.steps:
                     if step.agent not in available_agents:
-                        raise ValueError(
-                            f"Unknown agent: {step.agent}"
-                        )
+                        raise ValueError(f"Unknown agent: {step.agent}")
             except (ValidationError, json.JSONDecodeError, ValueError) as e:
                 logger.warning(
                     "Planning attempt %d/%d failed plan validation/parsing: %s",
@@ -461,13 +535,15 @@ Do not execute the user's task yourself.
                     e,
                 )
 
-                messages.append(UserMessage(
-                    source="orchestrator",
-                    content=f"""
+                messages.append(
+                    UserMessage(
+                        source="orchestrator",
+                        content=f"""
 The Generated Model is not correct, please correct it and reply with the correct version of this.
 {str(e.errors(include_url=False)) if isinstance(e, ValidationError) else e!s}
-    """
-                ))
+    """,
+                    )
+                )
 
                 logger.debug(
                     "Planning context after failed attempt %d (%d message(s)): %s",
@@ -504,13 +580,12 @@ The Generated Model is not correct, please correct it and reply with the correct
                 f"Failed to generate execution plan, max retries {self.max_planning_retries} exhausted, messages: {messages}"
             )
 
-
     async def validate_result(
-            self, 
-            agent_name: str, 
-            agent_task: str, 
-            agent_result: str | None, 
-        ) -> StepProgressEvaluation:
+        self,
+        agent_name: str,
+        agent_task: str,
+        agent_result: str | None,
+    ) -> StepProgressEvaluation:
         """
         Method to validate the result that an agent produced
         Parameters:
@@ -521,7 +596,9 @@ The Generated Model is not correct, please correct it and reply with the correct
 
         """
         current_agent = self.execution_state.last_to_current_agent_indices[-1]
-        logger.info("Starting validation for step %d (agent='%s')", current_agent, agent_name)
+        logger.info(
+            "Starting validation for step %d (agent='%s')", current_agent, agent_name
+        )
         logger.debug("Validation target task for '%s': %s", agent_name, agent_task)
         if agent_result:
             logger.debug(
@@ -530,14 +607,16 @@ The Generated Model is not correct, please correct it and reply with the correct
                 agent_result[:100] + ("..." if len(agent_result) > 100 else ""),
             )
         try:
-            messages = self.execution_state.correction_conversation_histories[current_agent]
+            messages = self.execution_state.correction_conversation_histories[
+                current_agent
+            ]
         except KeyError:
             messages = []
         user_task = self.extract_user_task(self.task)
         if user_task:
             review_prompt = UserMessage(
-                    source="orchestrator",
-                    content=f"""
+                source="orchestrator",
+                content=f"""
 You are a professional reviewer of the following task.
 
 What the user wants should be at the top of the conversation history.
@@ -552,8 +631,9 @@ Check the agent's task against its result strictly, only choose that the task is
 
 If the the task did not complete successfully, make sure to be clear and concise about why it is not completed yet 
 and what could be improved to mark it as completed.
-""")
-            
+""",
+            )
+
         else:
             review_prompt = UserMessage(
                 source="orchestrator",
@@ -572,7 +652,8 @@ Make sure to only validate whether the agent completed its task, NOT whether it 
 
 If the the task did not complete successfully, make sure to be clear and concise about why it is not completed yet 
 and what could be improved to mark it as completed.
-"""     )
+""",
+            )
 
         messages.append(review_prompt)
         logger.debug(
@@ -585,7 +666,7 @@ and what could be improved to mark it as completed.
             messages=messages,
             tools=[],
             cancellation_token=CancellationToken(),
-            output_format=StepProgressEvaluation
+            output_format=StepProgressEvaluation,
         )
         if response.structured_output:
             validation_result: StepProgressEvaluation = response.structured_output
@@ -613,25 +694,32 @@ and what could be improved to mark it as completed.
                     )
             return validation_result
         else:
-            raise ValueError(f"Expected a value for structured output, but did not get it in chat completion response: {response}")
+            raise ValueError(
+                f"Expected a value for structured output, but did not get it in chat completion response: {response}"
+            )
 
-
-    
-    async def run_stream(self, task: str | Message | list[Message]) -> AsyncGenerator[Message | ChatCompletionResponse | AgentResponse | OrchestratorResponse]:
+    async def run_stream(
+        self, task: str | Message | list[Message]
+    ) -> AsyncGenerator[
+        Message | ChatCompletionResponse | AgentResponse | OrchestratorResponse
+    ]:
         logger.info("Starting PlanBasedOrchestrator run")
         self.task = task
         # generate the plan from the task before the loop starts
-        async for response in self.generate_execution_plan(): # it will not return None, because there is no return path for None
+        async for response in (
+            self.generate_execution_plan()
+        ):  # it will not return None, because there is no return path for None
             if isinstance(response, ExecutionPlan):
                 self.execution_plan = response
             else:
                 yield response
         self.execution_state = self.ExecutionState.from_plan(self.execution_plan)
         yield AssistantMessage(
-            source="orchestrator_agent",
-            content=self.execution_plan.model_dump_json()
+            source="orchestrator_agent", content=self.execution_plan.model_dump_json()
         )
-        logger.info("Generated execution plan with %d step(s)", len(self.execution_plan.steps))
+        logger.info(
+            "Generated execution plan with %d step(s)", len(self.execution_plan.steps)
+        )
         logger.debug("Execution plan: %s", self.execution_plan.model_dump_json())
 
         # set the current agent to the first one in the ExecutionPlan
@@ -640,7 +728,9 @@ and what could be improved to mark it as completed.
             self.execution_state.last_to_current_agent_indices.append(0)
             self.execution_state.run_type = "execution"
         else:
-            raise ValueError(f"The execution plan {self.execution_plan} seems to be empty.")
+            raise ValueError(
+                f"The execution plan {self.execution_plan} seems to be empty."
+            )
         logger.debug("Starting main orchestration loop")
         # start the loop once the execution plan is done
         async for event in super().run_stream(task):
@@ -648,17 +738,22 @@ and what could be improved to mark it as completed.
 
     def _is_done(self, _: dict[str, list[Message]]):
         return self.is_done
-    async def update_shared_state(self, new_messages: dict[str, list[Message]], last_agent_context: list[Message]) -> None:
+
+    async def update_shared_state(
+        self, new_messages: dict[str, list[Message]], last_agent_context: list[Message]
+    ) -> None:
         """
         Method that gets the new messages from the last agent and that agent's context and validates the result. And if the result is valid, it will move on, it will set the current agent to the next logical agent from the execution step, like from the execution plan. If it isn't the case, it will keep it how it is.
         1. Validate the previous agent work using validate_result()
-        2. Based on that, 
+        2. Based on that,
 
         """
         if self.execution_state.last_to_current_agent_indices:
             current_agent = self.execution_state.last_to_current_agent_indices[-1]
         else:
-            raise ValueError(f"Execution state is missing last to current agent indices: {self.execution_state}")
+            raise ValueError(
+                f"Execution state is missing last to current agent indices: {self.execution_state}"
+            )
 
         logger.debug(
             "Updating shared state for step %d with %d message batch(es): %s",
@@ -698,15 +793,23 @@ and what could be improved to mark it as completed.
                 break
 
         if not agent_task:
-            raise ValueError(f"The agent task {agent_task} seems to not exist in the execution plan: {self.execution_plan}")
-        logger.info("Evaluating step %d result from agent '%s'", current_agent, last_agent_name)
+            raise ValueError(
+                f"The agent task {agent_task} seems to not exist in the execution plan: {self.execution_plan}"
+            )
+        logger.info(
+            "Evaluating step %d result from agent '%s'", current_agent, last_agent_name
+        )
         validation_result = await self.validate_result(
             agent_name=last_agent_name,
-            agent_result=last_agent_message.content, # it can't be None, there is a check for that above
+            agent_result=last_agent_message.content,  # it can't be None, there is a check for that above
             agent_task=agent_task,
         )
         if validation_result.step_completed:
-            logger.info("Step %d completed successfully by agent '%s'", current_agent, last_agent_name)
+            logger.info(
+                "Step %d completed successfully by agent '%s'",
+                current_agent,
+                last_agent_name,
+            )
             # append the successful results to the shared task conversation history
             for message in chain.from_iterable(new_messages.values()):
                 if isinstance(message, UserMessage):
@@ -717,17 +820,34 @@ and what could be improved to mark it as completed.
             if self.execution_state.last_to_current_agent_indices:
                 if len(self.execution_plan.steps) > current_agent + 1:
                     next_index = current_agent + 1
-                    self.execution_state.last_to_current_agent_indices.append(next_index)
-                    logger.info("Decision: advancing to step %d (agent='%s')", next_index, self.execution_plan.steps[next_index].agent)
+                    self.execution_state.last_to_current_agent_indices.append(
+                        next_index
+                    )
+                    logger.info(
+                        "Decision: advancing to step %d (agent='%s')",
+                        next_index,
+                        self.execution_plan.steps[next_index].agent,
+                    )
                 else:
-                    logger.info("Plan execution finished (all %d step(s) completed)", len(self.execution_plan.steps))
-                    logger.debug("Final execution state: %s", self.execution_state.model_dump())
+                    logger.info(
+                        "Plan execution finished (all %d step(s) completed)",
+                        len(self.execution_plan.steps),
+                    )
+                    logger.debug(
+                        "Final execution state: %s", self.execution_state.model_dump()
+                    )
                     self.is_done = True
             else:
-                self.execution_state.last_to_current_agent_indices.append(current_agent + 1)
-                logger.info("Decision: initialized execution at step %d", current_agent + 1)
+                self.execution_state.last_to_current_agent_indices.append(
+                    current_agent + 1
+                )
+                logger.info(
+                    "Decision: initialized execution at step %d", current_agent + 1
+                )
         else:
-            self.execution_state.step_progress_evaluations[current_agent].append(validation_result)
+            self.execution_state.step_progress_evaluations[current_agent].append(
+                validation_result
+            )
             self.execution_state.run_type = "correction"
             self.execution_state.correction_conversation_histories[
                 current_agent
@@ -738,7 +858,15 @@ and what could be improved to mark it as completed.
                 last_agent_name,
                 validation_result.failure_reason,
             )
-            logger.info("Decision: staying on step %d in correction mode (retry context size=%d messages)", current_agent, len(self.execution_state.correction_conversation_histories[current_agent]))
+            logger.info(
+                "Decision: staying on step %d in correction mode (retry context size=%d messages)",
+                current_agent,
+                len(
+                    self.execution_state.correction_conversation_histories[
+                        current_agent
+                    ]
+                ),
+            )
             if validation_result.suggested_improvements:
                 logger.info(
                     "Suggested improvements for step %d: %s",
@@ -746,7 +874,9 @@ and what could be improved to mark it as completed.
                     validation_result.suggested_improvements,
                 )
 
-    async def prepare_context_for_agent(self, shared_context: list[Message]) -> list[Message]:
+    async def prepare_context_for_agent(
+        self, shared_context: list[Message]
+    ) -> list[Message]:
         current_agent = self.execution_state.last_to_current_agent_indices[-1]
         context_for_next_agent: list[Message] = []
         if self.execution_state.run_type == "execution":
@@ -760,7 +890,7 @@ and what could be improved to mark it as completed.
             context_for_next_agent.append(
                 UserMessage(
                     source="orchestrator",
-                    content=self.execution_plan.steps[current_agent].task
+                    content=self.execution_plan.steps[current_agent].task,
                 )
             )
             logger.debug(
@@ -772,7 +902,9 @@ and what could be improved to mark it as completed.
             return context_for_next_agent
         else:
             current_agent = self.execution_state.last_to_current_agent_indices[-1]
-            correction_history = self.execution_state.correction_conversation_histories[current_agent]
+            correction_history = self.execution_state.correction_conversation_histories[
+                current_agent
+            ]
             logger.info(
                 "Preparing correction context for step %d (agent='%s') with %d message(s)",
                 current_agent,
@@ -789,26 +921,35 @@ and what could be improved to mark it as completed.
             return context_for_next_agent
 
     async def select_next_agent(
-            self, 
-            task: list[Message], 
-            previous_messages_summary: list[Message] | None, 
-            last_result: dict[str, list[Message]] | None, 
-            previous_agent: BaseAgent | None
-        ) -> BaseAgent:
+        self,
+        task: list[Message],
+        previous_messages_summary: list[Message] | None,
+        last_result: dict[str, list[Message]] | None,
+        previous_agent: BaseAgent | None,
+    ) -> BaseAgent:
         current_agent = self.execution_state.last_to_current_agent_indices[-1]
         if current_agent is not None:
             selected_agent_name = self.execution_plan.steps[current_agent].agent
-            logger.debug("Selecting planned agent '%s' for step %d", selected_agent_name, current_agent)
+            logger.debug(
+                "Selecting planned agent '%s' for step %d",
+                selected_agent_name,
+                current_agent,
+            )
             return self.get_agent_by_name(selected_agent_name)
         else:
-            raise ValueError(f"The current agent {current_agent} seems to be empty/None")
+            raise ValueError(
+                f"The current agent {current_agent} seems to be empty/None"
+            )
 
     def reset(self):
         self.execution_plan = None
         return super().reset()
 
+
 async def main():
-    chat_completion_client = OllamaChatCompletionClient(model="mimo-v2.6:9b")   #"qwen3.5:4b")
+    chat_completion_client = OllamaChatCompletionClient(
+        model="mimo-v2.6:9b"
+    )  # "qwen3.5:4b")
 
     analyst = Agent(
         model=chat_completion_client,
@@ -841,25 +982,22 @@ async def main():
         agents=[analyst, planner, evaluator],
         termination=None,
         max_iterations=50,
-        llm_client=chat_completion_client
+        llm_client=chat_completion_client,
     )
 
     async for event in orchestrator.run_stream(
         task=(
             "Create a realistic one-week study schedule for a student who has "
             "three upcoming exams: Mathematics, Biology and English.\n\n"
-
             "The student has the following constraints:\n"
             "- 2 hours available for studying on weekdays.\n"
             "- 4 hours available on Saturday and Sunday.\n"
             "- Mathematics is the most difficult subject.\n"
             "- The student wants to keep Sunday evening free.\n"
             "- Include short breaks between study sessions.\n\n"
-
             "The final schedule should distribute study time sensibly across "
             "all three subjects, give priority to Mathematics, and be realistic "
             "enough for the student to follow.\n\n"
-
             "Present the result as a clear weekly schedule and briefly explain "
             "why the study time was distributed this way."
         )

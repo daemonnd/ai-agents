@@ -1,4 +1,3 @@
-
 from datetime import datetime
 
 from pydantic import BaseModel, Field
@@ -13,7 +12,9 @@ class LLMUsage(BaseModel):
 
 class ChatCompletionResponse(BaseModel):
     start_time: datetime = Field(description="When the model started generating")
-    end_time: datetime = Field(description="When the llm finished generating", default_factory=datetime.now)
+    end_time: datetime = Field(
+        description="When the llm finished generating", default_factory=datetime.now
+    )
     response_message: str
     model_parameters: dict
     tool_calls: list[ToolCall] = []

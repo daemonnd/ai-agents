@@ -25,13 +25,15 @@ class Message(BaseModel):
             if isinstance(message, SystemMessage):
                 result.append({"role": "system", "content": message.content})
             elif isinstance(message, UserMessage):
-                result.append({"role": "user", "name": message.source, "content": message.content})
+                result.append(
+                    {"role": "user", "name": message.source, "content": message.content}
+                )
             elif isinstance(message, AssistantMessage):
                 result.append(
                     {
                         "role": "assistant",
                         "content": message.content or None,
-                        "name": message.source
+                        "name": message.source,
                     }
                 )
                 if message.tool_calls:
@@ -59,9 +61,11 @@ class Message(BaseModel):
 
     source: str = Field(description="What or who generated / provided the message")
 
+
 class SystemMessage(Message):
     content: str
     source: str = Field(default="system")
+
 
 class UserMessage(Message):
     content: str

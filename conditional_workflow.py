@@ -64,9 +64,7 @@ class ProcessedOutput(BaseModel):
 # =============================================================================
 
 
-async def classify_number(
-    input_data: NumberInput, context: Context
-) -> ClassifyOutput:
+async def classify_number(input_data: NumberInput, context: Context) -> ClassifyOutput:
     """Classify number as high (>= 50) or low (< 50)."""
     print(f"\n📊 [classify] Classifying number: {input_data.value}")
     await asyncio.sleep(0.3)
@@ -79,9 +77,7 @@ async def classify_number(
     return ClassifyOutput(category=category, value=input_data.value)
 
 
-async def process_high(
-    input_data: ClassifyOutput, context: Context
-) -> ProcessedOutput:
+async def process_high(input_data: ClassifyOutput, context: Context) -> ProcessedOutput:
     """Process high-value numbers (multiply by 10)."""
     print(f"\n🔥 [process_high] Processing HIGH value: {input_data.value}")
     await asyncio.sleep(0.3)
@@ -99,9 +95,7 @@ async def process_high(
     )
 
 
-async def process_low(
-    input_data: ClassifyOutput, context: Context
-) -> ProcessedOutput:
+async def process_low(input_data: ClassifyOutput, context: Context) -> ProcessedOutput:
     """Process low-value numbers (multiply by 2)."""
     print(f"\n❄️ [process_low] Processing LOW value: {input_data.value}")
     await asyncio.sleep(0.3)
@@ -177,7 +171,12 @@ def get_workflow() -> Workflow:
     workflow.add_edge(
         "classify",
         "process_high",
-        {"type": "output_based", "field": "category", "operator": "==", "value": "high"},
+        {
+            "type": "output_based",
+            "field": "category",
+            "operator": "==",
+            "value": "high",
+        },
     )
     workflow.add_edge(
         "classify",

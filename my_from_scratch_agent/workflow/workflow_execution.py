@@ -13,9 +13,9 @@ class WorkflowStatus(str, Enum):
     CANCELLED = "cancelled"
 
 
-
 class WorkflowExecution:
     """tracks the execution of an entire workflow"""
+
     def __init__(self, workflow: Workflow):
         self.initial_input: Any
         self.workflow = workflow
@@ -25,16 +25,17 @@ class WorkflowExecution:
     def __str__(self) -> str:
         return f"WorkflowExecution of workflow {self.workflow.metadata.name} \
         with status {self.status} and initial input {self.initial_input}"
+
     def __repr__(self) -> str:
         return f"WorkflowExecution of workflow {self.workflow.metadata.name} \
         with status {self.status} and initial input {self.initial_input}. \
         step executions: {self.step_executions}"
-        
+
     def set_status(self, status: WorkflowStatus) -> None:
         self.status = status
 
     def add_result(self, step_id: str, step_execution: StepExecution) -> None:
         self.step_executions[step_id] = step_execution
 
-    def set_initial_input(self, initial_input: Any): 
+    def set_initial_input(self, initial_input: Any):
         self.initial_input: Any = initial_input

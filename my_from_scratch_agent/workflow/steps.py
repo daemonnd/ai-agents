@@ -91,11 +91,15 @@ class StepStatus(str, Enum):
     RUNNING = "running"
     COMPLETED = "completed"
     FAILED = "failed"
-    AWAITING_DEPENDENCY = "awaiting_dependency" # a dependency of that step has to execute first
+    AWAITING_DEPENDENCY = (
+        "awaiting_dependency"  # a dependency of that step has to execute first
+    )
     CONDITION_NOT_MET = "condition_not_met"  # no incoming route selected this step
     DEPENDENCY_FAILED = "dependency_failed"  # a required predecessor failed
     DEPENDENCY_SKIPPED = "dependency_skipped"  # a required predecessor was skipped
-    NO_INPUT_RECEIVED = "no_input_received" # got skipped cause step did not got any input
+    NO_INPUT_RECEIVED = (
+        "no_input_received"  # got skipped cause step did not got any input
+    )
 
     @classmethod
     def get_resolved_outcomes(cls) -> list[StepStatus]:
@@ -105,7 +109,7 @@ class StepStatus(str, Enum):
             StepStatus.DEPENDENCY_SKIPPED,
             StepStatus.FAILED,
             StepStatus.CONDITION_NOT_MET,
-            StepStatus.NO_INPUT_RECEIVED
+            StepStatus.NO_INPUT_RECEIVED,
         ]
 
     @classmethod
@@ -115,7 +119,7 @@ class StepStatus(str, Enum):
             StepStatus.CONDITION_NOT_MET: StepStatus.DEPENDENCY_SKIPPED,
             StepStatus.DEPENDENCY_FAILED: StepStatus.DEPENDENCY_FAILED,
             StepStatus.DEPENDENCY_SKIPPED: StepStatus.DEPENDENCY_SKIPPED,
-            StepStatus.NO_INPUT_RECEIVED: StepStatus.NO_INPUT_RECEIVED
+            StepStatus.NO_INPUT_RECEIVED: StepStatus.NO_INPUT_RECEIVED,
         }
 
     @classmethod
@@ -125,7 +129,7 @@ class StepStatus(str, Enum):
             StepStatus.CONDITION_NOT_MET,
             StepStatus.DEPENDENCY_FAILED,
             StepStatus.DEPENDENCY_SKIPPED,
-            StepStatus.NO_INPUT_RECEIVED
+            StepStatus.NO_INPUT_RECEIVED,
         ]
 
 
@@ -160,9 +164,14 @@ class BaseStep(ABC):
         self._error: str | None = None
 
     def __str__(self) -> str:
-        return f"{type(self).__name__} '{self.step_id}' with status '{self._status.value}'"
+        return (
+            f"{type(self).__name__} '{self.step_id}' with status '{self._status.value}'"
+        )
+
     def __repr__(self) -> str:
-        return f"{type(self).__name__} '{self.step_id}' with status '{self._status.value}'"
+        return (
+            f"{type(self).__name__} '{self.step_id}' with status '{self._status.value}'"
+        )
 
     def set_status(self, status: StepStatus, error_message: str | None = None) -> None:
         """
@@ -210,9 +219,7 @@ class BaseStep(ABC):
         while retry_count <= self.metadata.max_retries:
             try:
                 # validated_input = self.input_type(**input_data)
-                step_result = await self.execute(
-                    input_data=input_data, context=context
-                )
+                step_result = await self.execute(input_data=input_data, context=context)
             except Exception as e:
                 self._error = str(e)
             else:
@@ -224,7 +231,9 @@ class BaseStep(ABC):
         logger.info(
             f"Step {self.step_id} failed after {retry_count} retries. Error: {self._error}"
         )
-        raise StepExecutionError(f"Step {self.step_id} failed after {retry_count} retries. Error: {self._error}")
+        raise StepExecutionError(
+            f"Step {self.step_id} failed after {retry_count} retries. Error: {self._error}"
+        )
 
 
 class FunctionStep(BaseStep):
@@ -261,17 +270,18 @@ class FunctionStep(BaseStep):
             else:
                 return result
 
+
 class AgentStep(BaseStep):
     def __init__(
-            self,
-            step_id: str,
-            input_type: InputType, 
-            output_type: type[BaseModel], 
-            metadata: StepMetadata, 
-            agent: BaseAgent, 
-            task: str, 
-            additional_context_fields: list[str]
-        ) -> None:
+        self,
+        step_id: str,
+        input_type: InputType,
+        output_type: type[BaseModel],
+        metadata: StepMetadata,
+        agent: BaseAgent,
+        task: str,
+        additional_context_fields: list[str],
+    ) -> None:
         """
         Parameters:
             - additional_context_fields: the fields of the workflow's shared context that the agent receives
@@ -281,15 +291,19 @@ class AgentStep(BaseStep):
         self.agent: BaseAgent = agent
         self.task: str = task
         self.additional_context_fields: list[str] = additional_context_fields
+
     def _get_additional_context(self, context: WorkflowContext) -> str:
         additional_context: dict[str, Any] = {}
         for field in self.additional_context_fields:
             result = context.get(field)
             if result is None:
-                logger.warning(f"WorklfowContext field '{field}' for agent step {self.step_id} is not in the actual WorkflowContext")
+                logger.warning(
+                    f"WorklfowContext field '{field}' for agent step {self.step_id} is not in the actual WorkflowContext"
+                )
             additional_context[field] = result
-            
+
         return str(additional_context)
+
     def _get_task_string(self, input_data: Any, context: WorkflowContext) -> str:
         task_string = f"""
         Task: 
@@ -302,7 +316,7 @@ Additional Shared Workflow Context:
 {self._get_additional_context(context)}
 """
         if self.output_type != AssistantMessage:
-            task_string +=f"""
+            task_string += f"""
 Required Output Format:
 {json.dumps(self.output_type.model_json_schema(), indent=2)}
 
@@ -312,12 +326,13 @@ Important:
 - literally only follow that schema while putting in the values
 """
         return task_string
+
     async def execute(self, input_data: Any, context: WorkflowContext) -> Any:
         try:
             result = await self.agent.run(
                 task=self._get_task_string(input_data=input_data, context=context)
             )
-        
+
         except Exception as e:
             self._error = str(e)
             logger.error(
@@ -326,21 +341,33 @@ Important:
             raise  # let BaseStep.run mark the step FAILED instead of recording None as a result
         else:
             if not result:
-                raise StepExecutionError(f"Result of agent step {self.step_id} is empty: {result}")
+                raise StepExecutionError(
+                    f"Result of agent step {self.step_id} is empty: {result}"
+                )
             if not result.messages:
-                raise StepExecutionError(f"Result Messages of agent step {self.step_id} is empty: {result.messages}")
+                raise StepExecutionError(
+                    f"Result Messages of agent step {self.step_id} is empty: {result.messages}"
+                )
             last_message = result.messages[-1]
             logger.debug(f"Agent step {self.step_id} agent messages: {result.messages}")
             if self.output_type == AssistantMessage:
                 if isinstance(last_message, AssistantMessage):
                     return result.messages[-1]
                 else:
-                    logger.warning(f"Declared output type for step {self.step_id} is {self.output_type}, \
-                                   but the last message from the agent conversation history is not an AssistantMessage.")
+                    logger.warning(
+                        f"Declared output type for step {self.step_id} is {self.output_type}, \
+                                   but the last message from the agent conversation history is not an AssistantMessage."
+                    )
 
             if isinstance(last_message, AssistantMessage):
                 if last_message:
-                    return self.output_type.model_validate(json.loads(last_message.content))
+                    return self.output_type.model_validate(
+                        json.loads(last_message.content)
+                    )
                 else:
-                    raise StepExecutionError(f"The last Agent Message of step {self.step_id} seems to be empty and not of a BaseModel: {last_message}, output type: {self.output_type}")
-            raise StepExecutionError(f"The expected return type '{self.output_type.__name__}' but got a result of type '{type(last_message).__name__}'")
+                    raise StepExecutionError(
+                        f"The last Agent Message of step {self.step_id} seems to be empty and not of a BaseModel: {last_message}, output type: {self.output_type}"
+                    )
+            raise StepExecutionError(
+                f"The expected return type '{self.output_type.__name__}' but got a result of type '{type(last_message).__name__}'"
+            )

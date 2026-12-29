@@ -36,6 +36,7 @@ from my_from_scratch_agent.workflow.workflow_execution import (
 
 logger = logging.getLogger(__name__)
 
+
 class WorkflowRunner:
     def __init__(
         self, workflow: Workflow, start_context: WorkflowContext | None = None
@@ -49,12 +50,10 @@ class WorkflowRunner:
     def _evaluate_edge_conditions_from_edge(
         self, edge: Edge, context: WorkflowContext
     ) -> bool:
-        """Method that evaluates the edge condition based on an edge, 
+        """Method that evaluates the edge condition based on an edge,
         logs the result and returns the result of the edge condition evaluation"""
 
-        step_execution = self.workflow_executions.step_executions.get(
-            edge.from_step
-        )
+        step_execution = self.workflow_executions.step_executions.get(edge.from_step)
 
         if edge.condition.evaluate_edge_condition(
             step_output=step_execution.result, context=context
@@ -69,9 +68,8 @@ class WorkflowRunner:
                 f"meaning that '{edge.to_step}' won't be executed through this edge"
             )
             return False
-    def _get_step_activation(
-        self, step: BaseStep, context: WorkflowContext
-    ) -> bool:
+
+    def _get_step_activation(self, step: BaseStep, context: WorkflowContext) -> bool:
         """
         Method that checks whether a step should be executed.
 
@@ -83,7 +81,6 @@ class WorkflowRunner:
 
         for edge in self.workflow.edges:
             if edge.to_step == step.step_id:
-
                 step_execution = self.workflow_executions.step_executions.get(
                     edge.from_step
                 )
@@ -95,18 +92,15 @@ class WorkflowRunner:
                 ):
                     continue
 
-                if self._evaluate_edge_conditions_from_edge(
-                    edge=edge, context=context
-                ):
+                if self._evaluate_edge_conditions_from_edge(edge=edge, context=context):
                     if edge.condition.type == "always":
                         always_true_condition_encountered = True
                     else:
                         return True
-                else: # if it fails, it is not type = always and a condition failed so it does not get executed
+                else:  # if it fails, it is not type = always and a condition failed so it does not get executed
                     return False
 
         return bool(always_true_condition_encountered)
-
 
     def _get_next_steps(
         self, prev_steps: list[BaseStep], context: WorkflowContext
@@ -124,16 +118,18 @@ class WorkflowRunner:
 
                     # Don't process steps that have already been resolved.
                     if target_step.get_status() in StepStatus.get_resolved_outcomes():
-                        logger.debug(f"Skipping step '{target_step.step_id}' because it is already resolved and has the status '{target_step.get_status().value}'.")
+                        logger.debug(
+                            f"Skipping step '{target_step.step_id}' because it is already resolved and has the status '{target_step.get_status().value}'."
+                        )
                         continue
 
-                    dependencies = self.workflow._get_step_dependencies(
-                        edge.to_step
-                    )
+                    dependencies = self.workflow._get_step_dependencies(edge.to_step)
 
                     while True:
-                        required_dependencies = self.workflow._get_required_dependencies(
-                            dependencies=dependencies
+                        required_dependencies = (
+                            self.workflow._get_required_dependencies(
+                                dependencies=dependencies
+                            )
                         )
 
                         unresolved = set(
@@ -146,13 +142,10 @@ class WorkflowRunner:
                         resolved_inactive_dependency = False
 
                         for dependency in unresolved:
-
                             # Only evaluate the condition if all direct dependencies
                             # of this dependency have already been resolved.
                             dependency_dependencies = (
-                                self.workflow._get_step_dependencies(
-                                    dependency.step_id
-                                )
+                                self.workflow._get_step_dependencies(dependency.step_id)
                             )
 
                             if all(
@@ -163,10 +156,9 @@ class WorkflowRunner:
                                     step=dependency, context=context
                                 ):
                                     logger.debug(
-                                        f"Dependency '{dependency.step_id}' is is inactive, skipping",)
-                                    dependency.set_status(
-                                        StepStatus.CONDITION_NOT_MET
+                                        f"Dependency '{dependency.step_id}' is is inactive, skipping",
                                     )
+                                    dependency.set_status(StepStatus.CONDITION_NOT_MET)
                                     self._post_process_step(dependency)
                                     resolved_inactive_dependency = True
 
@@ -191,21 +183,25 @@ class WorkflowRunner:
                     if not unresolved:
                         if self._get_step_activation(
                             step=target_step, context=context
-                        ): # what happens here
+                        ):  # what happens here
                             next_steps.append(target_step)
                         else:
                             target_step.set_status(StepStatus.CONDITION_NOT_MET)
                             self._post_process_step(target_step)
                     else:
-                        logger.debug(f"The step '{target_step.step_id}' that was intended to run will "
-                            f"not run now because it still has unresolved dependencies: '{unresolved}'")
+                        logger.debug(
+                            f"The step '{target_step.step_id}' that was intended to run will "
+                            f"not run now because it still has unresolved dependencies: '{unresolved}'"
+                        )
 
         if not next_steps:
             return []
         # Remove all dependencies of dependencies from the final list,
         # so that all steps that can execute concurrently are returned.
         while next_steps:
-            nested_dependencies: dict[str, list[BaseStep]] = self.workflow._get_required_dependencies(next_steps)
+            nested_dependencies: dict[str, list[BaseStep]] = (
+                self.workflow._get_required_dependencies(next_steps)
+            )
             for requirement, nested_deps in nested_dependencies.items():
                 for nested_dep in nested_deps:
                     if nested_dep.step_id == requirement:
@@ -215,11 +211,18 @@ class WorkflowRunner:
                             nested_deps.remove(nested_dep)
                 if nested_deps:
                     next_steps.remove(self.workflow.steps[requirement])
-                    logger.debug(f"Removing {requirement} from next steps because it is required by {nested_deps}")
+                    logger.debug(
+                        f"Removing {requirement} from next steps because it is required by {nested_deps}"
+                    )
             if not any(nested_dependencies.values()):
                 return next_steps
-        if not all(step.get_status() in StepStatus.get_resolved_outcomes() for step in self.workflow.steps.values()):
-            raise WorkflowStructureError("It seems that the workflow has a structural issue. There are steps that are not completed even though no next steps exist.")
+        if not all(
+            step.get_status() in StepStatus.get_resolved_outcomes()
+            for step in self.workflow.steps.values()
+        ):
+            raise WorkflowStructureError(
+                "It seems that the workflow has a structural issue. There are steps that are not completed even though no next steps exist."
+            )
         logger.debug("Left while loop")
         return next_steps
 
@@ -233,10 +236,11 @@ class WorkflowRunner:
             return step_input_data
         raise NoInputError()
 
-
-
     async def _execute_one_step(
-        self, step: BaseStep, context: WorkflowContext, input_data: Any | None = None,
+        self,
+        step: BaseStep,
+        context: WorkflowContext,
+        input_data: Any | None = None,
     ) -> BaseStep:
         """
         Method that handles the execution, state management and result collection of the step to be executed
@@ -265,8 +269,9 @@ class WorkflowRunner:
         except NoInputError:
             step.set_status(
                 status=StepStatus.NO_INPUT_RECEIVED,
-                  error_message=f"No input from previous step got " \
-                            f"collected, cancelling step execution of step '{step.step_id}'")
+                error_message=f"No input from previous step got "
+                f"collected, cancelling step execution of step '{step.step_id}'",
+            )
             step_execution = StepExecution(
                 step_id=step.step_id,
                 status=step._status,
@@ -278,7 +283,9 @@ class WorkflowRunner:
                 completed_at=datetime.now(),
                 error=step.get_error(),
             )
-            logger.error(f"Step '{step.step_id}' failed because all ancestor steps failed.")
+            logger.error(
+                f"Step '{step.step_id}' failed because all ancestor steps failed."
+            )
             logger.debug(
                 f"Step Execution of failed step '{step.step_id}': {step_execution}"
             )
@@ -308,7 +315,9 @@ class WorkflowRunner:
                 step_id=step.step_id, step_execution=step_execution
             )
             self._post_process_step(step)
-            raise WorkflowExecutionError(f"step {step.step_id} failed: {type(e).__name__}: {e!s}")
+            raise WorkflowExecutionError(
+                f"step {step.step_id} failed: {type(e).__name__}: {e!s}"
+            )
         else:
             step.set_status(
                 status=StepStatus.COMPLETED,
@@ -347,9 +356,10 @@ class WorkflowRunner:
         if step.get_status() not in resolved_outcomes:
             return
 
-        #non_processing_descendant_outcomes: list[StepStatus] = StepStatus.get_non_processing_descendant_outcomes()
-        propagation_mapping: dict[StepStatus, StepStatus] = StepStatus.get_propagation_mapping()
-
+        # non_processing_descendant_outcomes: list[StepStatus] = StepStatus.get_non_processing_descendant_outcomes()
+        propagation_mapping: dict[StepStatus, StepStatus] = (
+            StepStatus.get_propagation_mapping()
+        )
 
         for descendant in self.workflow._get_direct_step_descendants(step.step_id):
             if descendant == step.step_id:
@@ -370,8 +380,6 @@ class WorkflowRunner:
                         continue
 
                     self._post_process_step(descendant_step)
-
-
 
     async def run(self, first_input_data: Any):
         self.workflow.validate()
@@ -416,24 +424,39 @@ class WorkflowRunner:
                         step.get_status() == StepStatus.RUNNING
                         or step.get_status() in StepStatus.get_resolved_outcomes()
                     ):
-                        logger.debug(f"Not executing '{step.step_id}' because it is already '{step.get_status().value}'.")
+                        logger.debug(
+                            f"Not executing '{step.step_id}' because it is already '{step.get_status().value}'."
+                        )
                         continue
-                    running_tasks.add(asyncio.create_task(self._execute_one_step(step=step, context=self.context)))
+                    running_tasks.add(
+                        asyncio.create_task(
+                            self._execute_one_step(step=step, context=self.context)
+                        )
+                    )
                 if running_tasks:
-                    done, _ = await asyncio.wait(running_tasks, return_when=asyncio.FIRST_COMPLETED)
+                    done, _ = await asyncio.wait(
+                        running_tasks, return_when=asyncio.FIRST_COMPLETED
+                    )
                     for task in list(running_tasks):
                         if task in done:
                             running_tasks.remove(task)
                             last_steps.append(task.result())
-                            continue # so it does not get to the next if conditions
-                if not any(step.get_status() not in StepStatus.get_resolved_outcomes() for step in self.workflow.steps.values()):
+                            continue  # so it does not get to the next if conditions
+                if not any(
+                    step.get_status() not in StepStatus.get_resolved_outcomes()
+                    for step in self.workflow.steps.values()
+                ):
                     logger.info("there is no next step id to execute, exiting run")
                     self.workflow_executions.set_status(status=WorkflowStatus.COMPLETED)
-                    logger.debug(f"Step status of first step '{self.workflow.first_step.step_id}': {self.workflow.first_step.get_status()}")
-                    logger.debug(f"Workflow execution of workflow '{self.workflow.metadata.name}': {self.workflow_executions}")
+                    logger.debug(
+                        f"Step status of first step '{self.workflow.first_step.step_id}': {self.workflow.first_step.get_status()}"
+                    )
+                    logger.debug(
+                        f"Workflow execution of workflow '{self.workflow.metadata.name}': {self.workflow_executions}"
+                    )
                     for step in self.workflow.steps:
                         logger.debug(self.workflow.steps[step])
-                    
+
                     result = {}
                     for last_step_id in self.workflow._get_last_steps():
                         step_execution = self.workflow_executions.step_executions.get(
@@ -446,7 +469,14 @@ class WorkflowRunner:
                             continue
                         result[last_step_id] = step_execution.result
                     return result
-                if not running_tasks and any(step.get_status() == StepStatus.PENDING for step in self.workflow.steps.values()) and not next_steps:
+                if (
+                    not running_tasks
+                    and any(
+                        step.get_status() == StepStatus.PENDING
+                        for step in self.workflow.steps.values()
+                    )
+                    and not next_steps
+                ):
                     for step in self.workflow.steps:
                         logger.debug(self.workflow.steps[step])
                     pending_steps = [
@@ -468,29 +498,32 @@ class WorkflowRunner:
             logger.error(str(e))
             raise
 
+
 async def main():
     class Number(BaseModel):
         value: int
+
     async def add_ten(input: Number, context: WorkflowContext):
         context.set(key="initial_input", value=input)
         return Number(value=input.value + 10)
+
     async def square(input: dict[str, Number], _):
-        return Number(value=input["agent_step"].value**2)
-    
+        return Number(value=input["agent_step"].value ** 2)
+
     add_ten_step: FunctionStep = FunctionStep(
         step_id="add_ten",
         input_type=Number,
         output_type=Number,
         metadata=StepMetadata(name="add ten"),
-        func=add_ten
+        func=add_ten,
     )
-    
+
     agent = Agent(
         model=OllamaChatCompletionClient(),
         available_tools=[],
         context=AgentContext(),
         cancellation_token=CancellationToken(),
-        instructions="You are a helpful assistant that gives the use the user what he wants"
+        instructions="You are a helpful assistant that gives the use the user what he wants",
     )
     agent_step: AgentStep = AgentStep(
         step_id="agent_step",
@@ -498,28 +531,30 @@ async def main():
         output_type=AssistantMessage,
         metadata=StepMetadata(name="agent step", max_retries=3),
         agent=agent,
-        task=("if the number is higher then 30, return a number object with the value 25."
-              "if the initial input is higher then then do that with the value 50 else return it with the value 100"
+        task=(
+            "if the number is higher then 30, return a number object with the value 25."
+            "if the initial input is higher then then do that with the value 50 else return it with the value 100"
             "make sure to also explain why you made that choice"
-                ),
-        additional_context_fields=["initial_input"]
+        ),
+        additional_context_fields=["initial_input"],
     )
     square_step = FunctionStep(
         step_id="square",
         input_type={"agent_step": Number},
         output_type=Number,
         metadata=StepMetadata(name="square"),
-        func=square
+        func=square,
     )
     workflow = Workflow(metadata=WorkflowMetadata(name="differnt step types test"))
     workflow.add_first_step(add_ten_step)
     workflow.add_step(agent_step)
-    #workflow.add_step(square_step)
+    # workflow.add_step(square_step)
 
     workflow.add_edge(Edge(from_step="add_ten", to_step="agent_step"))
-    #workflow.add_edge(Edge(from_step="agent_step", to_step="square"))
+    # workflow.add_edge(Edge(from_step="agent_step", to_step="square"))
     runner = WorkflowRunner(workflow)
     return await runner.run(first_input_data=Number(value=10))
+
 
 if __name__ == "__main__":
     print(asyncio.run(main()))
