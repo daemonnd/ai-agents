@@ -43,7 +43,7 @@ class BaseChatCompletionClient(ABC):
         tools: list[Tool],
         cancellation_token: CancellationToken,
         output_format: type[BaseModel] | None,
-        model_parameters: dict[str, Any] = {},
+        model_parameters: dict[str, Any] | None = None,
     ) -> ChatCompletionResponse:
         pass
 
@@ -53,7 +53,7 @@ class BaseChatCompletionClient(ABC):
         messages: list[Message],
         tools: list[Tool],
         cancellation_token: CancellationToken,
-        model_parameters: dict[str, Any] = {},
+        model_parameters: dict[str, Any] | None = None,
     ) -> AsyncGenerator[ChatCompletionResponseChunk]:
         pass
 

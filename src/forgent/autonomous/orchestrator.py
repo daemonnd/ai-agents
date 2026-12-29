@@ -3,7 +3,7 @@ import json
 import logging
 from collections.abc import AsyncGenerator
 from itertools import chain
-from typing import Literal
+from typing import Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
@@ -320,7 +320,7 @@ class PlanBasedOrchestrator(BaseOrchestrator):
         )
 
         @classmethod
-        def from_plan(cls, plan: ExecutionPlan) -> ExecutionState:
+        def from_plan(cls, plan: ExecutionPlan) -> Self:
             empty_value_dict: dict[int, list] = {}
             for index, _ in enumerate(plan.steps):
                 empty_value_dict[index] = []
